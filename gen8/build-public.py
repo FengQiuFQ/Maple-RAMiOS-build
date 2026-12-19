@@ -4,8 +4,8 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -106,6 +106,36 @@ def air_flags(native, mesa_src, mesa_build):
     return flags
 
 
+def build_connected(native, host, dest):
+    fixture = dest / "simulation/connected"
+    fixture.mkdir()
+    here = Path(__file__).parent
+    run(["xcrun", "metal", "-std=metal3.0", "-c", here / "write-constant.metal",
+         "-o", fixture / "write-constant.air"])
+    run(["xcrun", "metallib", fixture / "write-constant.air", "-o", fixture / "write-constant.metallib"])
+    objects = next(dest.glob("simulation/nm_air_a830_*/obj"))
+    run(["clang++", "-std=c++20", "-O2", "-g", "-fsanitize=address,undefined",
+         "-fno-omit-frame-pointer", f"-I{native / 'cpp/air-to-nir/include'}",
+         f"-I{native / 'schema/include'}", f"-I{native / 'cpp/pm4-a740/include'}",
+         f"-I{native / 'cpp/pm4-a830/include'}",
+         f"-I{native / 'cpp/pm4-a740/third_party/mesa-registers/generated'}",
+         here / "compile-and-emit.cpp", native / "cpp/pm4-a740/src/ib_writer.cpp",
+         native / "cpp/pm4-a830/src/descriptors_a830.cpp", native / "cpp/pm4-a830/src/pm4_a830.cpp",
+         *(objects / (name + ".o") for name in AIR_SOURCES),
+         *(host / "build" / name for name in ARCHIVES), "-lpthread", "-lm", "-lz",
+         *shlex.split(output(["pkg-config", "--libs", "libzstd"])),
+         "-o", fixture / "compile-and-emit"])
+    run([fixture / "compile-and-emit", fixture / "write-constant.metallib", fixture],
+        log=dest / "logs/connected.txt")
+    disasm = output([host / "build/src/freedreno/isa/ir3-disasm", "-c", "44050000",
+                     fixture / "shader.a830.ir3.bin"])
+    assert "end" in disasm and "???" not in disasm
+    (fixture / "shader.external-disasm.txt").write_text(disasm + "\n")
+    decode = output([host / "build/src/freedreno/decode/cffdump", "--no-color", fixture / "connected.rd"])
+    assert "SP_CS_BASE: 0x20000000" in decode and "opcode: CP_EXEC_CS (33)" in decode
+    (fixture / "connected.txt").write_text(decode + "\n")
+
+
 def build_ios(native, mesa_src, dest):
     sdk = output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"])
     cc = output(["xcrun", "--sdk", "iphoneos", "--find", "clang"])
@@ -114,6 +144,7 @@ def build_ios(native, mesa_src, dest):
     cross = dest / "ios-cross.ini"
     cross.write_text("[binaries]\n" + "\n".join([
         "c = " + repr([cc, *flags]), "cpp = " + repr([cxx, *flags]),
+        "objc = " + repr([cc, *flags]), "objcpp = " + repr([cxx, *flags]),
         "ar = ['xcrun', '--sdk', 'iphoneos', 'ar']", "strip = ['xcrun', '--sdk', 'iphoneos', 'strip']",
         "[host_machine]", "system = 'darwin'", "cpu_family = 'aarch64'", "cpu = 'arm64e'",
         "endian = 'little'", "[properties]", "needs_exe_wrapper = true", ""]))
@@ -165,39 +196,58 @@ def build(root, native):
     (dest / "simulation").mkdir(exist_ok=True)
     mesa_git = checkout(root, "mesa")
     host = root / "mesa-host"
-    run([sys.executable, native / "tools/build_mesa_host.py", "--mesa-git", mesa_git,
-         "--out-root", host], log=dest / "logs/mesa-host.txt")
-    run([sys.executable, native / "tools/verify_mesa_pin.py"], log=dest / "logs/mesa-headers.txt")
-    keep_outputs(native, dest / "simulation")
-    run([sys.executable, native / "cpp/air-to-nir/tools/run_a830_air_tests.py",
-         "--mesa-src", host / "src", "--mesa-build", host / "build"], log=dest / "logs/air.txt")
-    run([sys.executable, native / "cpp/pm4-a830/tools/run_pm4_a830_tests.py",
-         "--cffdump", host / "build/src/freedreno/decode/cffdump", "--require-cffdump"],
-        log=dest / "logs/pm4.txt")
-    for path in dest.glob("simulation/nm_air_a830_*/ir3_out/*.a830.ir3.bin"):
-        disasm = output([host / "build/src/freedreno/isa/ir3-disasm", "-c", "44050000", path])
-        path.with_suffix(".txt").write_text(disasm + "\n")
-    for path in dest.glob("simulation/nm_pm4_a830_*/*.rd"):
-        decode = output([host / "build/src/freedreno/decode/cffdump", "--no-color", path])
-        path.with_suffix(".txt").write_text(decode + "\n")
-    build_ios(native, host / "src", dest)
-    host_lib = dest / "host/lib"
-    host_lib.mkdir(parents=True)
-    for archive in ARCHIVES:
-        shutil.copy2(host / "build" / archive, host_lib)
-    for name in ["src/freedreno/isa/ir3-disasm", "src/freedreno/decode/cffdump"]:
-        shutil.copy2(host / "build" / name, dest / "host" / Path(name).name)
-    shutil.copy2(__file__, dest / "build-public.py")
-    shutil.copy2(root / "elden/gpu-metal/native-metal-a830/patches/feat-a830-ipados27-phase1-delta.patch",
-                 dest / "phase1.patch")
     report = {"pins": {k: {"repo": v[0], "commit": v[1]} for k, v in PINS.items()},
               "gpu_chip_id": "0x44050000", "cpu_target": "arm64e-apple-ios18.6",
-              "air_ir3": "passed", "pm4_decode": "passed", "ios_static_libraries": "passed",
+              "mesa_host": "not-run", "air_ir3": "not-run", "pm4_decode": "not-run",
+              "connected_air_pm4": "not-run", "ios_static_libraries": "not-run",
               "device_execution": "not-run", "image_packaging": "not-run"}
-    (dest / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    records = {str(p.relative_to(dest)): hashlib.sha256(p.read_bytes()).hexdigest()
-               for p in sorted(dest.rglob("*")) if p.is_file()}
-    (dest / "sha256.json").write_text(json.dumps(records, indent=2) + "\n")
+    stage = "mesa_host"
+    try:
+        run([sys.executable, native / "tools/build_mesa_host.py", "--mesa-git", mesa_git,
+             "--out-root", host], log=dest / "logs/mesa-host.txt")
+        run([sys.executable, native / "tools/verify_mesa_pin.py"], log=dest / "logs/mesa-headers.txt")
+        host_lib = dest / "host/lib"
+        host_lib.mkdir(parents=True)
+        for archive in ARCHIVES:
+            shutil.copy2(host / "build" / archive, host_lib)
+        for name in ["src/freedreno/isa/ir3-disasm", "src/freedreno/decode/cffdump"]:
+            shutil.copy2(host / "build" / name, dest / "host" / Path(name).name)
+        report[stage] = "passed"
+        keep_outputs(native, dest / "simulation")
+        stage = "air_ir3"
+        run([sys.executable, native / "cpp/air-to-nir/tools/run_a830_air_tests.py",
+             "--mesa-src", host / "src", "--mesa-build", host / "build"], log=dest / "logs/air.txt")
+        for path in dest.glob("simulation/nm_air_a830_*/ir3_out/*.a830.ir3.bin"):
+            disasm = output([host / "build/src/freedreno/isa/ir3-disasm", "-c", "44050000", path])
+            path.with_suffix(".txt").write_text(disasm + "\n")
+        report[stage] = "passed"
+        stage = "pm4_decode"
+        run([sys.executable, native / "cpp/pm4-a830/tools/run_pm4_a830_tests.py",
+             "--cffdump", host / "build/src/freedreno/decode/cffdump", "--require-cffdump"],
+            log=dest / "logs/pm4.txt")
+        for path in dest.glob("simulation/nm_pm4_a830_*/*.rd"):
+            decode = output([host / "build/src/freedreno/decode/cffdump", "--no-color", path])
+            path.with_suffix(".txt").write_text(decode + "\n")
+        report[stage] = "passed"
+        stage = "connected_air_pm4"
+        build_connected(native, host, dest)
+        report[stage] = "passed"
+        stage = "ios_static_libraries"
+        build_ios(native, host / "src", dest)
+        report[stage] = "passed"
+    except Exception:
+        report[stage] = "failed"
+        raise
+    finally:
+        for name in ["build-public.py", "compile-and-emit.cpp", "write-constant.metal"]:
+            shutil.copy2(Path(__file__).parent / name, dest / name)
+        shutil.copy2(root / "elden/gpu-metal/native-metal-a830/patches/feat-a830-ipados27-phase1-delta.patch",
+                     dest / "phase1.patch")
+        shutil.copytree(mesa_git / "licenses", dest / "licenses/mesa", dirs_exist_ok=True)
+        (dest / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        records = {str(p.relative_to(dest)): hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in sorted(dest.rglob("*")) if p.is_file()}
+        (dest / "sha256.json").write_text(json.dumps(records, indent=2) + "\n")
 
 
 def main():
