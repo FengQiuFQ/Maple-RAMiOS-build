@@ -15,7 +15,8 @@ fetch deps/edk microsoft/mu_basecore 42d6d889f7c1f27e3226b44074b8a0ffe21cd988
 fetch deps/plus microsoft/mu_plus 566cf5c8c2c8adf8e1a337ced1d147bc6246856f
 fetch deps/oem microsoft/mu_oem_sample 9292f9254adb94c5e5bb09a370b9662fcd66a953
 git -C deps/edk submodule update --init --depth 1 --jobs 3 \
-    BaseTools/Source/C/BrotliCompress/brotli MdePkg/Library/BaseFdtLib/libfdt MdePkg/Library/MipiSysTLib/mipisyst
+    BaseTools/Source/C/BrotliCompress/brotli MdeModulePkg/Library/BrotliCustomDecompressLib/brotli \
+    MdePkg/Library/BaseFdtLib/libfdt MdePkg/Library/MipiSysTLib/mipisyst
 python3 stage.py
 export WORKSPACE="$PWD"
 export EDK_TOOLS_PATH="$PWD/deps/edk/BaseTools" CONF_PATH="$PWD/Conf"
