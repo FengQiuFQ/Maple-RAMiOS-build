@@ -32,8 +32,8 @@ cp Build/ace6Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd out/ace6-12g-display.fd
 cp Build/ace6Pkg/DEBUG_CLANGPDB/FV/FVMAIN.Fv.txt out/
 cp licenses/* out/licenses/
 cp deps/edk/License.txt out/licenses/mu-basecore.txt
-cp deps/plus/License.txt out/licenses/mu-plus.txt
-cp deps/oem/License.txt out/licenses/mu-oem.txt
+cp deps/plus/LICENSE.txt out/licenses/mu-plus.txt
+cp deps/oem/LICENSE.txt out/licenses/mu-oem.txt
 cp SOURCES.md out/
 (cd out && sha256sum ace6-12g-display.fd | tee SHA256SUMS)
 test "$(stat -c %s out/ace6-12g-display.fd)" = 3145728
