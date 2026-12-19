@@ -79,6 +79,48 @@ static void note(int y, const char *s)
     clean_dcache(SCREEN.base + y * SCREEN.stride, SCREEN.base + (y + 60) * SCREEN.stride);
 }
 
+static void show_tree(void)
+{
+    const uint8_t *record = (const void *)0xa73fb000ULL;
+    uint32_t bytes = plq_gpt_u32(record + 8), crc = plq_gpt_u32(record + 12);
+    static const uint64_t at[] = {0x900000000ULL, 0x97fffc000ULL, 0x980000000ULL, 0xa7fffc000ULL};
+    note(1320, "13 / XNU high memory map");
+    if (!plq_k90_reserved_window()) {
+        note(1320, "13 / No single LoaderData window");
+        return;
+    }
+    note(1320, "13 / LoaderData 900000000 - a80000000 / 6144 MiB");
+    if (memcmp(record, "AC6TREE1", 8) || !bytes || bytes > 16384 - 16) {
+        note(1400, "14 / ADT record missing");
+        return;
+    }
+    for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
+        uint32_t mark = log_len;
+        print("14 / ADT %d B at %x", (uint64_t)bytes, at[i]);
+        log_buf[log_len] = 0;
+        note(1400, log_buf + mark);
+        log_len = mark;
+        for (uint32_t p = 0; p < bytes; p += 4096) {
+            if (!plq_k90_identity(at[i] + p, 1)) {
+                note(1480, "15 / MMU translation failed");
+                return;
+            }
+        }
+        uint8_t *dest = (void *)(uintptr_t)at[i];
+        memcpy(dest, record + 16, bytes);
+        flush_dcache(at[i], at[i] + bytes);
+        if (plq_gpt_crc(dest, bytes, false) != crc) {
+            note(1480, "15 / ADT readback failed");
+            return;
+        }
+    }
+    uint32_t mark = log_len;
+    print("15 / ADT 4 of 4 / CRC32 %x", (uint64_t)crc);
+    log_buf[log_len] = 0;
+    note(1480, log_buf + mark);
+    log_len = mark;
+}
+
 efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
 {
     static const efi_guid gop_guid = EFI_GOP_GUID;
@@ -100,7 +142,14 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
         clean_dcache(SCREEN.base, SCREEN.base + SCREEN.height * SCREEN.stride);
         for (;;) __asm__ volatile("wfe");
     }
-    note(600, "PLQ110   /   Loader B   /   Android A   /   Boot LUN 2");
+    note(600, "09 / Restore LUN 4");
+    if (!restore_unit(1)) goto failed;
+    note(600, "10 / Restore LUN 0");
+    if (!restore_unit(0)) goto failed;
+    note(600, "11 / Select Boot LUN 1");
+    if (!plq110_ro_hc_boot_lun_set(&plq_k90_host, 1)) goto failed;
+    note(600, "PLQ110   /   Loader B   /   Next Android A   /   LUN 1");
+    show_tree();
     note(840, "Power   /   Return to Android A");
     note(920, "Volume   /   Show firmware memory");
     note(1140, "Automatic Android return in 10 s");
@@ -130,17 +179,11 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
             print("EL%d    GOP %dx%d    EFI free %d MiB", READ_SYSREG(CurrentEL) >> 2,
                   (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, pages >> 8);
             log_buf[log_len] = 0;
-            note(1320, log_buf + mark);
+            note(1600, log_buf + mark);
             log_len = mark;
         }
     }
-    note(1140, "09 / Restore LUN 4");
-    if (!restore_unit(1)) goto failed;
-    note(1140, "10 / Restore LUN 0");
-    if (!restore_unit(0)) goto failed;
-    note(1140, "11 / Select Boot LUN 1");
-    if (!plq110_ro_hc_boot_lun_set(&plq_k90_host, 1)) goto failed;
-    note(1140, "12 / Restart Android A");
+    note(1140, "16 / Restart Android A");
     reboot();
 failed:
     note(1220, "Android handoff stopped");

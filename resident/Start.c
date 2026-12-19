@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include <Uefi.h>
 #include <Library/DxeServicesLib.h>
+#include <Library/DxeServicesTableLib.h>
 #include <Library/PrintLib.h>
 #include <Library/SerialPortLib.h>
 #include <Library/UefiBootServicesTableLib.h>
+
+#define ACE6_KERNEL_BASE 0x900000000ULL
+#define ACE6_KERNEL_END  0xA80000000ULL
+#include "HighWindow.inc"
 
 STATIC VOID Stage (CONST CHAR8 *Name, EFI_STATUS Status)
 {
@@ -27,6 +32,8 @@ EFI_STATUS EFIAPI Ace6DiagnosticEntry (EFI_HANDLE Image, EFI_SYSTEM_TABLE *Table
   gBS->FreePool (Data);
   Stage ("LoadImage", Status);
   if (EFI_ERROR (Status)) return Status;
+  Status = OsHighWindow ();
+  Stage ("Claim 6144 MiB", Status);
   Status = gBS->StartImage (Child, NULL, NULL);
   Stage ("StartImage returned", Status);
   return Status;
