@@ -1,0 +1,41 @@
+name: NativeMetal A830 sampled UI texture shader pair
+on:
+  push:
+    branches: [a830-ui-texture]
+    paths: ['ui-texture/**', '.github/workflows/ui-texture.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    timeout-minutes: 12
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Retrieve pinned public A830 compiler from run 50472900409
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17304195907/zip" > "$RUNNER_TEMP/a830.zip"
+          echo "2c19d18ecb3ea7f8accdd8f934740e056ca2f0ec9eaeb280fe13e79b0c3c9583  $RUNNER_TEMP/a830.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/a830.zip" -d "$RUNNER_TEMP/compiler"
+      - name: Compile MSL, convert AIR and link real IR3 stages
+        run: |
+          brew install pkgconf zstd
+          kit=$(dirname "$(find "$RUNNER_TEMP/compiler" -path '*/host/ir3-disasm' -print -quit)")/..
+          chmod +x "$kit/host/ir3-disasm"
+          python3 ui-texture/build-shaders.py --artifacts "$kit" --out "$RUNNER_TEMP/pair"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a830-ui-texture-pair
+          path: |
+            ${{ runner.temp }}/pair/
+            !${{ runner.temp }}/pair/compile-pair
+            !${{ runner.temp }}/pair/compile-pair.dSYM/
+          if-no-files-found: warn
+          retention-days: 14
