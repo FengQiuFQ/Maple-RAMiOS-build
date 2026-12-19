@@ -2,7 +2,7 @@ name: Ace 6 USB RAM Stage1
 on:
   workflow_dispatch:
   push:
-    branches: [ace6-loader]
+    branches: [ace6-loader, ace6-firmware]
     paths: ['loader/**', 'diagnostic/**', '.github/workflows/loader.yml']
 permissions:
   contents: read
