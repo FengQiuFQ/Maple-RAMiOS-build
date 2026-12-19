@@ -1,5 +1,15 @@
 # CPU0 full-build result — 2026-12-19
 
+Run `50476515301`, source `e37a142631535fde1d21126e2e22109c5621be26`, completed at 10:34 UTC and retained all three real executable variants. The collector completed every Mach-O audit, then reported the unchanged `make all` export-set failure. Local parsing matched all sizes and hashes, confirmed zero undefined symbols, and found identical `__TEXT_EXEC` bytes across all three variants and the previous run.
+
+| Executable variant | Bytes | SHA256 | Symbols | Virtual image span |
+|---|---:|---|---:|---|
+| `mach.development.plq110_cpu0` | 17237976 | `5424aaae44f09f2ca7a68051fd48582e22576184d517ee2cfecaa6950ae2a931` | 81213 | `0x1148000` |
+| `mach.development.plq110_cpu0.unstripped` | 23535752 | `bd762aa4fb31c200f64c3a1c5f5e4418420b84ab3cb8b733465c8934b4704c27` | 306676 | `0x1748000` |
+| `mach.development.plq110_cpu0.unstripped.noctf` | 23535752 | `bd762aa4fb31c200f64c3a1c5f5e4418420b84ab3cb8b733465c8934b4704c27` | 306676 | `0x1748000` |
+
+All three use arm64 `MH_EXECUTE`, virtual base `0xfffffff007004000`, and `__start` / ARM64 thread entry `0xfffffff007470488`. The two unstripped variants have a larger `__LINKEDIT` mapping. Load segments by their own virtual addresses and sizes, not by file length or a zero-length prelink placeholder. The runtime instruction segment is identical to run `50475797969`; these are separate build files with distinct file hashes. Retrieve the complete artifact with the same download command below, replacing its run number with `50476515301`.
+
 Run `50475797969`, source `1bd1957b0f89e695dad9f02b71ace22ab753abdb`, linked the complete CPU0 kernel at 10:26 UTC. The seven link symbols from the prior run are resolved by the published UBSan minimal runtime and the normal machine interfaces.
 
 | Actual executable | Bytes | SHA256 | ARM64 thread entry |
