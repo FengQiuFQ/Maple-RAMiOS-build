@@ -28,4 +28,6 @@ Artifact `ace6-xnu-11417-cpu0-objects` contains:
 
 Complete XNU linking requires the rest of the kernel objects, a PLQ110 machine layer and the kernel support archives. See [RESULTS.md](RESULTS.md) for the measured build state.
 
+The complete target installs this XNU release's kernel headers, compiles `libdispatch-1521.140.2`'s real `libfirehose_kernel` Xcode target, and force-loads the two platform archives. Its IOKit config table contains the selected `ArmCpu` and `ArmDTPlatform` personalities from the pinned upstream recipe. `NO_MONITOR=1` selects the same absent-Apple-reset-monitor ABI declaration used by Apple's public VMAPPLE and BCM2837 board headers; secondary CPU start remains ArmCpu's PSCI path. This does not enable a page-protection monitor or validate suspend/resume.
+
 Public board reference: `IssacL04/UniXNU-sm8750-common@669bceeaadc298e085f33d393c941eaca9e2c08c`. Component catalog reference: `UniXNU/UniXNU@137740473de6ce9026484f69eb3c5d1703cf77ee`.

@@ -4,6 +4,8 @@
 #define MAPLE_PLQ110_CPU0_H
 
 #define PLQ110_CPU0 1
+/* Apple reset-vector monitor ABI is absent; ArmCpu uses PSCI. */
+#define NO_MONITOR 1
 #define ARM_ARCH_TIMER 1
 #define MAX_CPUS 1
 #define MAX_CPU_CLUSTERS 1

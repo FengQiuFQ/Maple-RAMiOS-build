@@ -107,6 +107,19 @@ def build():
                  "non-apple-cache-monitor", "source-machine-layer"):
         patch = DEPS / "UniXNUNuwa/patches/xnu-11417" / (name + ".patch")
         run(["git", "apply", patch], cwd=XNU, log=name + ".log")
+    tables = 'const char * gIOKernelConfigTables =\n    "("\n'
+    replace(XNU / "iokit/KernelConfigTables.cpp", tables, tables +
+            '    "   {"\n'
+            '    "     \'IOClass\' = ArmCpu;"\n'
+            '    "     \'IOProviderClass\' = IOPlatformDevice;"\n'
+            '    "     \'IOProbeScore\' = 2000:32;"\n'
+            '    "   },"\n'
+            '    "   {"\n'
+            '    "     \'IOClass\' = ArmDTPlatform;"\n'
+            '    "     \'IOProviderClass\' = IOPlatformExpertDevice;"\n'
+            '    "     \'IONameMatch\' = \'device-tree\';"\n'
+            '    "     \'IOProbeScore\' = 5000:32;"\n'
+            '    "   },"\n')
 
     platform = DEPS / "libplatform"
     shutil.copytree(platform / "include", SDK / "usr/local/include", dirs_exist_ok=True)
@@ -130,7 +143,8 @@ def build():
             'AVAILABILITY_PL="${XNU_AVAILABILITY_PL}"')
     run(["git", "diff", "--", "pexpert", "osfmk/arm64/proc_reg.h", "osfmk/arm64/start.s",
          "bsd/sys/make_symbol_aliasing.sh", "EXTERNAL_HEADERS/CoreEntitlements",
-         "bsd/net/necp_client.c", "bsd/kern/kern_exec.c", "osfmk", "config/MASTER"],
+         "bsd/net/necp_client.c", "bsd/kern/kern_exec.c", "osfmk", "config/MASTER",
+         "iokit/KernelConfigTables.cpp"],
         cwd=XNU, log="xnu-source.diff.txt")
     iphone_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).stdout.strip()
     env = os.environ | {"XNU_AVAILABILITY_PL": str(SDK / "usr/local/libexec/availability.pl")}
@@ -147,6 +161,28 @@ def build():
               "INCFLAGS_PLATFORM=-I" + str(SDK / "System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform")]
     (OUT / "make-arguments.json").write_text(json.dumps(common, indent=2) + "\n")
     run(["make", "exporthdrs", *common], cwd=XNU, env=env, log="exporthdrs.log")
+    run(["make", "installhdrs", *common], cwd=XNU, env=env, log="installhdrs.log")
+    # Use libdispatch's real kernel logging target, with the exported XNU SDK.
+    firehose_config = DEPS / "libdispatch/xcodeconfig/libfirehose_kernel.xcconfig"
+    text = firehose_config.read_text().replace(
+        "$(SDKROOT)/System/Library/Frameworks/Kernel.framework",
+        "$(FAKEROOT_DIR)/System/Library/Frameworks/Kernel.framework").replace(
+        "$(SDKROOT)/usr/local/include", "$(FAKEROOT_DIR)/usr/local/include")
+    text = "\n".join(line + (" $(FAKEROOT_DIR)/usr/include $(FAKEROOT_DIR)/usr/local/include"
+        " $(SDKROOT)/usr/include $(PROJECT_DIR)/../xnu/EXTERNAL_HEADERS"
+        if line.startswith("HEADER_SEARCH_PATHS =") else "") for line in text.splitlines()) + "\n"
+    firehose_config.write_text(text)
+    run(["xcodebuild", "install", "-project", DEPS / "libdispatch/libdispatch.xcodeproj",
+         "-target", "libfirehose_kernel", "-configuration", "Release", "-sdk", "iphoneos",
+         "-jobs", "3", "ARCHS=arm64e", "VALID_ARCHS=arm64e", "ONLY_ACTIVE_ARCH=NO",
+         "PRODUCT_NAME=firehose_kernel",
+         "IPHONEOS_DEPLOYMENT_TARGET=18.0", "CODE_SIGNING_ALLOWED=NO",
+         "GCC_TREAT_WARNINGS_AS_ERRORS=NO", "OBJROOT=" + str(BUILD / "firehose/obj"),
+         "SYMROOT=" + str(BUILD / "firehose/sym"), "DSTROOT=" + str(SDK),
+         "FAKEROOT_DIR=" + str(SDK)], cwd=DEPS / "libdispatch", log="firehose.log")
+    firehose = SDK / "usr/local/lib/kernel/libfirehose_kernel.a"
+    assert firehose.is_file(), firehose
+    shutil.copy2(firehose, OUT)
 
     kernel_obj = OBJ / "DEVELOPMENT_ARM64_PLQ110_CPU0"
     component_args = {}
@@ -214,7 +250,10 @@ def build():
                                                "members": [path.name for path in members]}
     REPORT["status"] = "CPU0 objects including start.o and relocatable platform link built"
     REPORT["full_kernel"] = "not linked; official make all log is full-kernel.log"
-    run(["make", "all", *common], cwd=XNU, env=env, log="full-kernel.log")
+    link_archives = "LD_KERNEL_ARCHIVES=-L" + str(firehose.parent) + " -lfirehose_kernel"
+    link_archives += " -Wl,-force_load," + str(OUT / "libArmCpu.a")
+    link_archives += " -Wl,-force_load," + str(OUT / "libArmDTPlatform.a")
+    run(["make", "all", *common, link_archives], cwd=XNU, env=env, log="full-kernel.log")
     kernels = list(kernel_obj.glob("mach.development.plq110_cpu0"))
     REPORT["kernel_candidates"] = []
     for path in kernels:
