@@ -1,0 +1,38 @@
+/dts-v1/;
+/include/ "sm8750.dtsi"
+
+/ {
+    model = "OnePlus Ace 6 PLQ110";
+    compatible = "oneplus,ktm", "oneplus,plq110", "qcom,sm8750", "qcom,sun";
+
+    // DarwinBoot's XNU window goes in the 6 GiB bank. The adjacent
+    // 3 GiB bank is for the volume allocator, not a second XNU range.
+    memory@980000000 {
+        device_type = "memory";
+        reg = <0x9 0x80000000 0x1 0x80000000>;
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+        framebuffer@fc800000 {
+            reg = <0 0xfc800000 0 0x02b00000>;
+            no-map;
+        };
+    };
+};
+
+&cpu0 { status = "okay"; enable-method = "psci"; unixnu,cluster-type = "E"; };
+&cpu1 { status = "okay"; enable-method = "psci"; unixnu,cluster-type = "E"; };
+&cpu2 { status = "okay"; enable-method = "psci"; unixnu,cluster-type = "E"; };
+&cpu3 { status = "okay"; enable-method = "psci"; unixnu,cluster-type = "E"; };
+&cpu4 { status = "okay"; enable-method = "psci"; unixnu,cluster-type = "E"; };
+&cpu5 { status = "okay"; enable-method = "psci"; unixnu,cluster-type = "E"; };
+&cpu6 { status = "okay"; enable-method = "psci"; unixnu,cluster-type = "P"; };
+&cpu7 { status = "okay"; enable-method = "psci"; unixnu,cluster-type = "P"; };
+
+&gpu {
+    qcom,chipid = <0x44050001>;
+    qcom,gpu-model = "Adreno830v2";
+};

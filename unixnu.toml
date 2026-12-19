@@ -1,0 +1,34 @@
+version = 1
+
+[boot]
+timeout = -1
+default = "tools"
+connect_all = false
+
+[ui]
+title = "Ace 6 / PLQ110 - RAM"
+layout = "portrait"
+
+[kits]
+autoload = false
+
+[[driver]]
+path = "Payloads/DarwinBoot.efi"
+
+[[entry]]
+id = "tools"
+title = "Tools"
+type = "action"
+action = "tools"
+
+[[entry]]
+id = "reset"
+title = "Restart"
+type = "action"
+action = "reset"
+
+[[entry]]
+id = "shutdown"
+title = "Power off"
+type = "action"
+action = "shutdown"
