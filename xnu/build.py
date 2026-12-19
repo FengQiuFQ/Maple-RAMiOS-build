@@ -82,14 +82,43 @@ source_corecrypto14_bootstrap(void)
             '\textern void source_corecrypto14_bootstrap(void);\n'
             '\tsource_corecrypto14_bootstrap();\n\tkernel_bootstrap_log("PE_init_iokit");')
     kext = xnu / "libkern/c++/OSKext.cpp"
-    replace(kext, "#include <libkern/c++/OSLib.h>",
-            '#include <libkern/c++/OSLib.h>\n'
-            'extern "C" kmod_info_t *source_corecrypto14_original(void);\n'
-            'extern "C" kern_return_t source_corecrypto14_start_once(kmod_info_t *, void *);')
-    replace(kext, "\t\tresult = startfunc(kmod_info, kmodStartData);",
-            "\t\tif (kmod_info == source_corecrypto14_original()) {\n"
-            "\t\t\tresult = source_corecrypto14_start_once(kmod_info, kmodStartData);\n"
-            "\t\t} else {\n\t\t\tresult = startfunc(kmod_info, kmodStartData);\n\t\t}")
+    # Run the original security extension's registration after its constructors
+    # and start routine. Both OSKext and the early bootstrap share the provider.
+    run(["git", "apply", patch.with_name("native-security-init.patch")],
+        cwd=xnu, log="security-init.log")
+    text = kext.read_text()
+    guard = "#if defined(XNU_SOURCE_CORECRYPTO14)"
+    assert text.count(guard) == 2
+    kext.write_text(text.replace(guard, "#if defined(ARM64_BOARD_CONFIG_PLQ110_CPU0)"))
+
+
+def cpu0_pac(xnu):
+    # Cold CPU0 gets independent architectural keys from FEAT_RNG before
+    # enabling PAC. A warm resume must restore the original kernel keys.
+    with (xnu / "osfmk/prng/prng_random.c").open("a") as out:
+        out.write("\nSECURITY_READ_ONLY_LATE(uint64_t) plq110_kernel_keys[10];\n")
+    start = xnu / "osfmk/arm64/start.s"
+    hook = "PAC_INIT_KEY_STATE tmp=x0, tmp2=x1"
+    keys = ["APIA", "APIB", "APDA", "APDB", "APGA"]
+    code = """.arch_extension pauth
+	adrp    x0, EXT(plq110_kernel_keys)@page
+	add     x0, x0, EXT(plq110_kernel_keys)@pageoff
+	cbnz    x21, Lplq110_restore_keys
+	mov     x2, #0
+Lplq110_next_word:
+	mrs     x1, S3_3_C2_C4_0  // RNDR
+	b.eq    Lplq110_next_word
+	str     x1, [x0, x2, lsl #3]
+	add     x2, x2, #1
+	cmp     x2, #10
+	b.lo    Lplq110_next_word
+	dsb     sy
+Lplq110_restore_keys:
+"""
+    for i, key in enumerate(keys):
+        code += (f"\tldp     x1, x2, [x0, #{16 * i}]\n"
+                 f"\tmsr     {key}KeyLo_EL1, x1\n\tmsr     {key}KeyHi_EL1, x2\n")
+    replace(start, hook, code + "\tmov     x1, xzr\n\tmov     x2, xzr\n\tisb     sy")
 
 
 def fileset_memory(xnu):
@@ -219,6 +248,7 @@ def build():
     shutil.copy2(ROOT / "early-console.patch", OUT)
     if ARCH == "arm64e":
         fileset_provider(XNU)
+        cpu0_pac(XNU)
         fileset_memory(XNU)
     board_exports(XNU)
     # Compile Apple DMA bootstrap only when the selected board declares that hardware.
@@ -429,6 +459,12 @@ def build():
     link_archives += " -Wl,-force_load," + str(OUT / "libArmCpu.a")
     link_archives += " -Wl,-force_load," + str(OUT / "libArmDTPlatform.a")
     link_archives += " -Wl,-force_load," + str(pthread_archive)
+    if ARCH == "arm64e":
+        # XnuPrelink fills this field after relocating the kernel's __text.
+        # The retained provider has its own independent integrity record.
+        field = BUILD / "kernel-hmac.bin"
+        field.write_bytes(bytes(32))
+        link_archives += " -Wl,-sectcreate,__TEXT,__fips_hmacs," + str(field)
     result = run(["make", "-k", "all", *common, link_archives],
                  cwd=XNU, env=env, log="full-kernel.log", required=False)
     REPORT["make_returncode"] = result.returncode

@@ -2,7 +2,9 @@
 
 Run **Ace 6 XNU CPU0 complete build** on `ace6-xnu`, or run `python3 xnu/build.py` on macOS with Xcode 16.4, CMake and Ninja. Source revisions are in [sources.json](sources.json). The workflow records the hosted image, compiler and SDK versions.
 
-The target source is Apple's `xnu-11417.140.69`, serving D74AP iOS 18.6.2 / 22G100. CI builds the arm64e **input to a local kernel collection**, not a standalone boot image. `XNU_ARCH=arm64` selects the independent CPU0 entry target. The arm64e board macro selects XNU's signed state ABI; native key initialization and context switching on SM8750 are separate runtime work. 18.0 is the object deployment minimum. The installed Xcode SDK is a build tool dependency and is not included in artifacts.
+The target source is Apple's `xnu-11417.140.69`, serving D74AP iOS 18.6.2 / 22G100. CI builds the arm64e **input to a local kernel collection**, not a standalone boot image. `XNU_ARCH=arm64` selects the independent CPU0 entry target. 18.0 is the object deployment minimum. The installed Xcode SDK is a build tool dependency and is not included in artifacts.
+
+CPU0 initializes the five architectural kernel PAC keys with RNDR before enabling the MMU. Warm entry restores those keys. EL0 context switching is separate work. The pinned Nuwa `native-security-init.patch` runs a retained extension's own registration routine after the kmod starts. The collection supplies its original entry address locally.
 
 For arm64e, `fileset_provider` uses the pinned Nuwa kmod lookup and one-time start mechanism from `source-corecrypto14-bootstrap.patch`. The original collection member is the only provider. Following the [KTM ordering record](https://github.com/int57214152/UniXNU-ktm/blob/23e6cfef54b63ab0d1eaf2d19ad46ff9aa4483af/docs/crypto-order.md), the kernel invokes its normal start after SYSCTL dispatch and before `PE_init_iokit`. OSKext later uses the same result for that module. Neither the provider binary nor a source crypto library is an input to this public build.
 
