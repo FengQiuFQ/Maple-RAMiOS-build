@@ -10,6 +10,8 @@ The public `macos-156` distribution pairs this exact XNU release with `libplatfo
 
 The build exports real XNU headers, runs the official `doconf` / `config` tools, compiles `IOPlatformExpert.cpp`, and replays its actual C++ command for unmodified `ArmCpu.cpp` and `ArmDTPlatform.cpp`. It then attempts `pe_init.c`, `arm_init.c` and `start.s` separately, retaining each result and log.
 
+Apple source objects use XNU's `BUILD_WERROR=0` because Xcode 16.4 reports existing override and unused-variable warnings. The two external components retain `-Wall -Wextra -Werror`; their individual command files list the compatibility warning exceptions.
+
 Artifact `ace6-xnu-11417-cpu0-objects` contains:
 
 - Actual Mach-O `MH_OBJECT` files and the two single-member static archives.

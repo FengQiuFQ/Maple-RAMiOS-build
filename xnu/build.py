@@ -30,10 +30,9 @@ def run(command, cwd=ROOT, log=None, required=True, env=None):
                             stderr=subprocess.STDOUT, text=True)
     if log:
         (OUT / log).write_text("$ " + shlex.join(command) + "\n" + result.stdout)
-    if result.returncode:
+    if result.returncode and required:
         print(result.stdout[-7000:], flush=True)
-        if required:
-            raise subprocess.CalledProcessError(result.returncode, command)
+        raise subprocess.CalledProcessError(result.returncode, command)
     return result
 
 
@@ -130,7 +129,7 @@ def build():
               "MACHINE_FLAGS_ARM64_PLQ110_CPU0=-DARM64_BOARD_CONFIG_PLQ110_CPU0 -march=armv8.3-a",
               "KERNEL_CONFIGS=DEVELOPMENT", "ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e",
               "RC_ProjectSourceVersion=11417.140.69", "RC_DARWIN_KERNEL_VERSION=24.6.0",
-              "BUILD_LTO=0", "MAKEJOBS=-j3", "OBJROOT=" + str(OBJ),
+              "BUILD_LTO=0", "BUILD_WERROR=0", "MAKEJOBS=-j3", "OBJROOT=" + str(OBJ),
               "SYMROOT=" + str(BUILD / "sym"), "DSTROOT=" + str(SDK),
               "INCFLAGS_SDK=-I" + str(SDK / "usr/local/include") + " -I" + str(XNU / "pexpert")
               + " -I" + iphone_sdk + "/usr/include",
