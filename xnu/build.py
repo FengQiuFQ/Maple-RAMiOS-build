@@ -375,7 +375,7 @@ def build():
 
     kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_CPU0")
     component_args = {}
-    for component in ("iokit", "osfmk", "pexpert"):
+    for component in ("iokit", "osfmk", "pexpert", "bsd"):
         target = kernel_obj / component
         directory = target / CONFIG
         directory.mkdir(parents=True, exist_ok=True)
@@ -432,9 +432,9 @@ def build():
         REPORT["objects"][name] = audit(OUT / name)
     osfmk = kernel_obj / "osfmk" / CONFIG
     shutil.copy2(osfmk / "assym.s", OUT)
-    run(["make", "prng_random.o", *component_args["osfmk"]],
-        cwd=osfmk, env=env, log="prng_random.o.log")
     if ARCH == "arm64e":
+        bsd = kernel_obj / "bsd" / CONFIG
+        run(["make", "kern_clock.o", *component_args["bsd"]], cwd=bsd, env=env, log="kern_clock.o.log")
         gpu = ROOT / "a830/build.py"
         source = BUILD / "a830/source"
         run([sys.executable, gpu, "prepare", "--archive", DEPS / "annibale-a830.tar.gz",
@@ -451,12 +451,14 @@ def build():
             REPORT["objects"]["pmap.o"] = audit(OUT / "pmap.o")
         REPORT["full_kernel"] = "not requested; A830 object build"
         run([sys.executable, gpu, "objects", "--source", source,
-             "--c-recipe", osfmk / "prng_random.o.json",
+             "--c-recipe", bsd / "kern_clock.o.json",
              "--cxx-recipe", kernel_obj / "iokit" / CONFIG / "IOPlatformExpert.cpo.json",
              "--out", OUT / "a830"], env=env, log="a830-objects.log")
         pmap_build.check_returncode()
         REPORT["status"] = "A830 archive and PLQ110 pmap object built"
         return
+    run(["make", "prng_random.o", *component_args["osfmk"]],
+        cwd=osfmk, env=env, log="prng_random.o.log")
     pthread = BUILD / "pthread"
     run([sys.executable, ROOT / "build-pthread.py", "--source", DEPS / "libpthread",
          "--compat-patch", DEPS / "UniXNU/patches/libpthread/explicit-kernel-address.patch",

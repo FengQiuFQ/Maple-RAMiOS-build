@@ -187,7 +187,7 @@ def main():
     pmap.add_argument("--xnu", type=Path, required=True, help="XNU 11417 build source copy")
     build = commands.add_parser("objects", help="compile against XNU's generated SDK and real recipes")
     build.add_argument("--source", type=Path, default=WORK / "prepared")
-    build.add_argument("--c-recipe", type=Path, required=True, help="prng_random.o.json from XNU 11417 PLQ110_CPU0")
+    build.add_argument("--c-recipe", type=Path, required=True, help="kern_clock.o.json from XNU 11417 PLQ110_CPU0 BSD")
     build.add_argument("--cxx-recipe", type=Path, required=True, help="IOPlatformExpert.cpo.json from the same XNU build")
     build.add_argument("--out", type=Path, default=WORK / "out")
     build.add_argument("--kernel", type=Path, help="compare imports with this unstripped CPU0 kernel")
