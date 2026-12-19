@@ -84,19 +84,9 @@ def build():
     for name in ("ImageOS", "ImageVersion", "RUNNER_ARCH"):
         REPORT[name] = os.environ.get(name)
 
-    # Apple 11417 omits headers still included by IOKit. Restore only public .h files.
-    restored = []
-    old_headers = DEPS / "driverkit-headers" / "iokit" / "DriverKit"
-    for path in old_headers.glob("*.h"):
-        target = XNU / "iokit" / "DriverKit" / path.name
-        if not target.exists():
-            shutil.copy2(path, target)
-            restored.append({"path": str(target.relative_to(XNU)),
-                             "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
-    (OUT / "restored-public-headers.json").write_text(json.dumps(restored, indent=2) + "\n")
-
     # Select a CPU0 compilation profile without importing another board's machine configuration.
     shutil.copy2(ROOT / "PLQ110_CPU0.h", XNU / "pexpert" / "pexpert" / "arm64")
+    shutil.copy2(ROOT / "PLQ110_CPU0.h", OUT)
     replace(XNU / "pexpert/pexpert/arm64/board_config.h", "#ifdef ARM64_BOARD_CONFIG_VMAPPLE",
             '#ifdef ARM64_BOARD_CONFIG_PLQ110_CPU0\n#include <pexpert/arm64/PLQ110_CPU0.h>\n#endif\n\n#ifdef ARM64_BOARD_CONFIG_VMAPPLE')
     replace(XNU / "osfmk/arm64/proc_reg.h", "#elif defined (VMAPPLE)\n",
@@ -180,7 +170,7 @@ def build():
             index += 1
         command += ["-I", str(XNU / "osfmk"), "-Wall", "-Wextra", "-Werror",
                     "-Wno-unused-parameter", "-Wno-c99-designator", "-Wno-reorder-init-list",
-                    "-Wno-deprecated-enum-enum-conversion", "-Wno-unnecessary-virtual-specifier"]
+                    "-Wno-deprecated-enum-enum-conversion"]
         (OUT / (component + "-command.json")).write_text(json.dumps(command, indent=2) + "\n")
         run(command, cwd=record["directory"], env=env, log=component + ".log")
         REPORT["objects"][output.name] = audit(output)

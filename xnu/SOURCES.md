@@ -4,7 +4,7 @@ Run **Ace 6 XNU CPU0 objects** on `ace6-xnu`, or run `python3 xnu/build.py` on m
 
 The target source is Apple's `xnu-11417.140.69`, serving D74AP iOS 18.6.2 / 22G100. Objects use `arm64e-apple-ios18.0`; 18.0 is the object deployment minimum. The installed Xcode SDK is a build tool dependency and is not included in artifacts.
 
-The public `macos-156` distribution pairs this exact XNU release with `libplatform-349.140.6`, `libdispatch-1521.140.2` and `AvailabilityVersions-151`. IOKit headers omitted by 11417 are taken from Apple's pinned `xnu-10063.121.3`; the artifact lists each restored file and its SHA256.
+The public `macos-156` distribution pairs this exact XNU release with `libplatform-349.140.6`, `libdispatch-1521.140.2` and `AvailabilityVersions-151`. DriverKit headers are generated from this XNU release's public `.iig` definitions by Xcode's IIG. No older XNU headers are needed for this build.
 
 `PLQ110_CPU0.h` defines a single CPU compilation profile with ARM architectural timer and 64-byte cache-line constants. The original `MASTER.arm64` selects kernel features. The two XNU header additions select this profile and the corresponding cache-line constants. Runtime GIC addresses, redistributor stride, PSCI conduit and 19.2 MHz timebase belong to the SM8750 device tree; these component archives contain no compiled board addresses. ArmCpu's upstream SMP and sleep code remains present, and this object build does not validate either path.
 
