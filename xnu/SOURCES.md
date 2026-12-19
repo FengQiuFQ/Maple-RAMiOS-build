@@ -20,13 +20,14 @@ Apple source objects use XNU's `BUILD_WERROR=0` because Xcode 16.4 reports exist
 
 Artifact `ace6-xnu-11417-cpu0-arm64` contains:
 
+- The linked standalone `mach.development.plq110_cpu0` executable when final linking completes, plus available unstripped executable variants.
 - Actual Mach-O `MH_OBJECT` files and the two single-member static archives.
 - The separate relocatable partial-link result when the linker accepts the object set.
 - Source pins, licenses, compiler commands, build logs and source adaptation diff.
 - Mach-O architecture / deployment checks, SHA256 values and unresolved-symbol listings.
 - A JSON report of completed objects; a failed compilation stops the build and preserves its log.
 
-Complete XNU linking requires the rest of the kernel objects, a PLQ110 machine layer and the kernel support archives. See [RESULTS.md](RESULTS.md) for the measured build state.
+The complete CPU0 kernel has linked from the selected XNU sources, machine interfaces and support archives. The full `make all` target still reports missing entries in the published export sets; a standalone executable and complete KPI/export packaging are separate results. See [RESULTS.md](RESULTS.md) for the measured build state.
 
 The complete target installs this XNU release's kernel headers, compiles `libdispatch-1521.140.2`'s real `libfirehose_kernel` Xcode target, and force-loads the two platform archives. Its IOKit config table contains the selected `ArmCpu` and `ArmDTPlatform` personalities from the pinned upstream recipe. `NO_MONITOR=1` selects the same absent-Apple-reset-monitor ABI declaration used by Apple's public VMAPPLE and BCM2837 board headers; secondary CPU start remains ArmCpu's PSCI path. This does not enable a page-protection monitor or validate suspend/resume.
 

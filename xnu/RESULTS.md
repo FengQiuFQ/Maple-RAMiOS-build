@@ -1,5 +1,17 @@
 # CPU0 full-build result — 2026-12-19
 
+Run `50475797969`, source `1bd1957b0f89e695dad9f02b71ace22ab753abdb`, linked the complete CPU0 kernel at 10:26 UTC. The seven link symbols from the prior run are resolved by the published UBSan minimal runtime and the normal machine interfaces.
+
+| Actual executable | Bytes | SHA256 | ARM64 thread entry |
+|---|---:|---|---|
+| `mach.development.plq110_cpu0` | 17237976 | `9ca0f2d571e538eec4fde86f8cd8ecfde068c3ffae1f207efef85bbee6161e20` | `0xfffffff007470488` |
+
+The downloaded file was independently parsed as arm64 `MH_EXECUTE`, with 81,213 symbols and zero undefined symbols. Its entry lies in `__TEXT_EXEC`; `__TEXT` starts at `0xfffffff007004000`. It has no `LC_DYLD_CHAINED_FIXUPS` or `LC_LOAD_DYLINKER`, and its `__thread_starts` section has size zero. Nonzero-slide execution has not been measured. Its version banner is Darwin 24.6.0; its public source is the pinned XNU 11417.140.69. This plain arm64 CPU0 result does not establish D74AP arm64e userspace compatibility.
+
+The official build linked `.unstripped.noctf`, generated its dSYM, stripped the final executable and emitted its static archive. `make all` then returned 2 because `check_all_exports` and `Private.symbolset` list unavailable Apple-only IOMMU/UAT and private Tightbeam exports. No empty implementations or symbol-check omissions were added. The collector preserved the audited final executable, then stopped when the prefix glob reached the dSYM directory. The next revision filters that observed directory from file collection so the unstripped executables are retained too. CI remains failed for the actual export-set errors; no image-package, device-boot or interaction result is claimed.
+
+Retrieve with `gh run download 50475797969 --repo FengQiuFQ/Maple-RAMiOS-build --name ace6-xnu-11417-cpu0-arm64 --dir out-arm64`. The artifact includes the real kernel, its load commands and undefined-symbol audit, the six objects, component/runtime archives, source pins and full build log.
+
 Run `50474691113`, source `05a1ae6a68de37c3fde2a72262914aa9ceae14d0`, completed at 10:14 UTC. All XNU sources and the real pthread-536 archive compiled. The official final link reached `mach.development.plq110_cpu0.unstripped.noctf` and stopped with seven missing symbols: the five UBSan minimal signed-overflow handlers, `arm64_platform_sleep_hook`, and `pmap_pending_preemption`. The pthread archive is 58,592 bytes, SHA256 `e46f740703b505db1950524caf524bfb3835da73312acfcd444f198de067bcb0`. No complete executable was emitted. The next revision selects XNU's published minimal runtime and connects the normal machine interfaces.
 
 Run `50473905887`, source `24162458218837a8c6434cef80b6f68bac817904`, completed at 10:06 UTC. All six arm64 objects and their relocatable platform link compiled with the source-level console markers. Generated `assym.s` records `PGBYTES=4096`, `BOOTSTRAP_TABLE_BYTES=65536`, and video base/rowbytes/height offsets `40/56/72`. The whole compile reported five errors, all in public `pmap.c`: a missing panic-diagnostic helper, the missing forward declaration of a later static function, and two private CS helpers parsed outside their caller conditions. No complete executable was linked. The next revision addresses those exact compile boundaries and builds the real pthread-536 provider.

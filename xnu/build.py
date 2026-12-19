@@ -327,7 +327,7 @@ def build():
     result = run(["make", "-k", "all", *common, link_archives],
                  cwd=XNU, env=env, log="full-kernel.log", required=False)
     REPORT["make_returncode"] = result.returncode
-    kernels = sorted(kernel_obj.glob("mach.development.plq110_cpu0*"))
+    kernels = sorted(path for path in kernel_obj.glob("mach.development.plq110_cpu0*") if path.is_file())
     REPORT["kernel_candidates"] = []
     for path in kernels:
         data = path.read_bytes()
