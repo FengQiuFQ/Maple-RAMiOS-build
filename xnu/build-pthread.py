@@ -64,6 +64,7 @@ def main():
     for name in ("source", "compat-patch", "recipe", "sdk", "out"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--arch", required=True, choices=("arm64", "arm64e"))
+    parser.add_argument("--config", required=True, choices=("RELEASE", "DEVELOPMENT"))
     parser.add_argument("--deployment", default="18.0")
     args = parser.parse_args()
     source, patch, recipe, sdk, out = (path.resolve() for path in
@@ -88,9 +89,11 @@ def main():
                "-mkernel", "-ffreestanding", "-fno-builtin", "-std=gnu11",
                "-fblocks", "-O2", "-mno-implicit-float", "-fstack-protector-strong",
                "-DKERNEL=1", "-DKERNEL_PRIVATE=1", "-DXNU_KERNEL_PRIVATE=1",
-               "-DMACH_KERNEL_PRIVATE=1", "-DMACH_ASSERT=1", "-DDEBUG=1",
+               "-DMACH_KERNEL_PRIVATE=1",
                "-D__PTHREAD_EXPOSE_INTERNALS__=1", "-DABSOLUTETIME_SCALAR_TYPE=1",
                "-DNEEDS_SCHED_CALL_T=1", "-Wno-deprecated-declarations"]
+    if args.config == "DEVELOPMENT":
+        command += ["-DMACH_ASSERT=1", "-DDEVELOPMENT=1"]
     for directory in (work / "private", work / "include", work,
                       framework / "PrivateHeaders", framework / "Headers"):
         command += ["-I", str(directory)]

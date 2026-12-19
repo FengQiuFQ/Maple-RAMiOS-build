@@ -17,8 +17,10 @@ for directory in (DEPS, BUILD, OUT):
 SOURCES = json.loads((ROOT / "sources.json").read_text())
 ARCH = os.environ.get("XNU_ARCH", "arm64e")
 assert ARCH in ("arm64", "arm64e"), ARCH
+CONFIG = "RELEASE" if ARCH == "arm64e" else "DEVELOPMENT"
 REPORT = {
     "target": "PLQ110 / SM8750 / CPU0 / D74AP iOS 18.6.2 22G100",
+    "kernel_config": CONFIG,
     "source_version": "11417.140.69", "triple": ARCH + "-apple-ios18.0",
     "build_revision": os.environ.get("GITHUB_SHA"), "run_id": os.environ.get("GITHUB_RUN_ID"),
     "sources": SOURCES, "objects": {}, "archives": {},
@@ -90,6 +92,33 @@ source_corecrypto14_bootstrap(void)
             "\t\t} else {\n\t\t\tresult = startfunc(kmod_info, kmodStartData);\n\t\t}")
 
 
+def fileset_memory(xnu):
+    # Nuwa's XnuPrelink overflow layout emits separate RX mappings for XNU.
+    vm = xnu / "osfmk/arm64/arm_vm_init.c"
+    src = vm.read_text()
+    first = src.index("\t\tassert(segKCTEXTEXECB <= segLASTB);")
+    last = src.index("\n\n", first)
+    contained = "\n".join("\t" + line for line in src[first:last].splitlines())
+    replace(vm, src[first:last], """		unsigned long rx_size, kld_size;
+		vm_offset_t rx = (vm_offset_t)getsegdatafromheader(kc_mh, "__KERN_TEXT_EXEC", &rx_size);
+		vm_offset_t kld = (vm_offset_t)getsegdatafromheader(kc_mh, "__KERN_KLD", &kld_size);
+		if (rx || kld) {
+			if (rx != segTEXTEXECB || rx_size != segSizeTEXTEXEC ||
+			    kld != segKLDB || kld_size != segSizeKLD ||
+			    rx < segKCTEXTEXECB + segSizeKCTEXTEXEC ||
+			    rx + rx_size != kld || kld + kld_size != segLASTB || segSizeLAST) {
+				panic("PLQ110: split kernel text does not match its collection");
+			}
+			/* The full original RX span now belongs to the retained modules. */
+			segPLKTEXTEXECB = vm_kernel_builtinkmod_text = segKCTEXTEXECB;
+			segSizePLKTEXTEXEC = segSizeKCTEXTEXEC;
+			vm_kernel_builtinkmod_text_end = segKCTEXTEXECB + segSizeKCTEXTEXEC;
+		} else {
+""" + contained + "\n\t\t}")
+    replace(vm, "\t\tvm_kernel_slid_top = vm_slinkedit;",
+            "\t\tvm_kernel_slid_top = MAX(vm_slinkedit, MAX(vm_kernel_etext, edata));")
+
+
 def audit(path):
     data = path.read_bytes()
     magic, cpu, subtype, kind, count = struct.unpack_from("<5I", data)
@@ -150,6 +179,9 @@ def build():
             "#  CPU_COUNTERS_BASE = [ ]")
     replace(machine_config, "#  VM_DEV =         [ VM_BASE dynamic_codesigning pgzalloc]",
             "#  VM_DEV =         [ VM_BASE dynamic_codesigning pgzalloc config_ubsan_minimal ]")
+    # Keep the RELEASE IOKit vtables and secure kernel options, with boot diagnostics.
+    replace(machine_config, "[ BSD_BASE no_printf_str no_kprintf_str secure_kernel ]",
+            "[ BSD_BASE secure_kernel ]")
     with machine_config.open("a") as output:
         output.write("\noptions CONFIG_UBSAN_MINIMAL # <config_ubsan_minimal>\n")
     shutil.copy2(machine_config, OUT)
@@ -164,6 +196,7 @@ def build():
     shutil.copy2(ROOT / "early-console.patch", OUT)
     if ARCH == "arm64e":
         fileset_provider(XNU)
+        fileset_memory(XNU)
     # Compile Apple DMA bootstrap only when the selected board declares that hardware.
     pmap = XNU / "osfmk/arm/pmap/pmap.c"
     replace(pmap, "#include <arm64/ppl/sart.h>\n#include <arm64/ppl/uat.h>",
@@ -252,7 +285,7 @@ def build():
     common = ["SDKROOT=iphoneos", "SDKVERSION=18.0", "ARCH_CONFIGS=ARM64",
               "MACHINE_CONFIGS=PLQ110_CPU0", "SUPPORTED_ARM64_MACHINE_CONFIGS=PLQ110_CPU0",
               "MACHINE_FLAGS_ARM64_PLQ110_CPU0=-DARM64_BOARD_CONFIG_PLQ110_CPU0 -march=armv8.3-a",
-              "KERNEL_CONFIGS=DEVELOPMENT", "ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=" + ARCH,
+              "KERNEL_CONFIGS=" + CONFIG, "ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=" + ARCH,
               "RC_ProjectSourceVersion=11417.140.69", "RC_DARWIN_KERNEL_VERSION=24.6.0",
               "CFLAGS_EXTRA=-DIMAGE4_STRIP_AVAILABILITY=1",
               "BUILD_LTO=0", "BUILD_WERROR=0", "MAKEJOBS=-j3", "OBJROOT=" + str(OBJ),
@@ -285,24 +318,24 @@ def build():
     assert firehose.is_file(), firehose
     shutil.copy2(firehose, OUT)
 
-    kernel_obj = OBJ / "DEVELOPMENT_ARM64_PLQ110_CPU0"
+    kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_CPU0")
     component_args = {}
     for component in ("iokit", "osfmk", "pexpert"):
         target = kernel_obj / component
-        directory = target / "DEVELOPMENT"
+        directory = target / CONFIG
         directory.mkdir(parents=True, exist_ok=True)
         conf_env = env | {"SRCROOT": str(XNU), "OBJROOT": str(OBJ),
                           "SOURCE": str(XNU / component / "conf") + "/"}
         run([XNU / "SETUP/config/doconf", "-c", "-cpu", "arm64", "-soc", "plq110_cpu0",
              "-platform", "iPhoneOS", "-d", directory, "-s", XNU / component / "conf",
-             "-m", XNU / "config", "DEVELOPMENT"], cwd=XNU, env=conf_env, log=component + "-config.log")
+             "-m", XNU / "config", CONFIG], cwd=XNU, env=conf_env, log=component + "-config.log")
         component_args[component] = [*common, "SRCROOT=" + str(XNU),
-            "CURRENT_KERNEL_CONFIG=DEVELOPMENT", "CURRENT_ARCH_CONFIG=ARM64",
+            "CURRENT_KERNEL_CONFIG=" + CONFIG, "CURRENT_ARCH_CONFIG=ARM64",
             "CURRENT_MACHINE_CONFIG=PLQ110_CPU0", "SOURCE=" + str(XNU / component) + "/",
             "TARGET=" + str(target) + "/", "OBJPATH=" + str(kernel_obj),
             "RELATIVE_SOURCE_PATH=" + component + "/"]
 
-    directory = kernel_obj / "iokit/DEVELOPMENT"
+    directory = kernel_obj / "iokit" / CONFIG
     run(["make", "IOPlatformExpert.cpo", *component_args["iokit"]], cwd=directory,
         env=env, log="IOPlatformExpert.log")
     shutil.copy2(directory / "IOPlatformExpert.cpo", OUT / "IOPlatformExpert.o")
@@ -338,18 +371,19 @@ def build():
             "bytes": archive.stat().st_size, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
 
     for component, name in (("pexpert", "pe_init.o"), ("osfmk", "arm_init.o"), ("osfmk", "start.o")):
-        directory = kernel_obj / component / "DEVELOPMENT"
+        directory = kernel_obj / component / CONFIG
         run(["make", name, *component_args[component]], cwd=directory, env=env, log=name + ".log")
         shutil.copy2(directory / name, OUT / name)
         REPORT["objects"][name] = audit(OUT / name)
-    shutil.copy2(kernel_obj / "osfmk/DEVELOPMENT/assym.s", OUT)
+    osfmk = kernel_obj / "osfmk" / CONFIG
+    shutil.copy2(osfmk / "assym.s", OUT)
     run(["make", "prng_random.o", *component_args["osfmk"]],
-        cwd=kernel_obj / "osfmk/DEVELOPMENT", env=env, log="prng_random.o.log")
+        cwd=osfmk, env=env, log="prng_random.o.log")
     pthread = BUILD / "pthread"
     run([sys.executable, ROOT / "build-pthread.py", "--source", DEPS / "libpthread",
          "--compat-patch", DEPS / "UniXNU/patches/libpthread/explicit-kernel-address.patch",
-         "--recipe", kernel_obj / "osfmk/DEVELOPMENT/prng_random.o.json",
-         "--sdk", SDK, "--out", pthread, "--arch", ARCH], log="pthread.log")
+         "--recipe", osfmk / "prng_random.o.json",
+         "--sdk", SDK, "--out", pthread, "--arch", ARCH, "--config", CONFIG], log="pthread.log")
     pthread_archive = pthread / "libpthread_kernel.a"
     shutil.copy2(pthread_archive, OUT)
     shutil.copytree(pthread, OUT / "pthread", ignore=shutil.ignore_patterns("source"))
@@ -373,7 +407,8 @@ def build():
     result = run(["make", "-k", "all", *common, link_archives],
                  cwd=XNU, env=env, log="full-kernel.log", required=False)
     REPORT["make_returncode"] = result.returncode
-    kernels = sorted(path for path in kernel_obj.glob("mach.development.plq110_cpu0*") if path.is_file())
+    pattern = f"mach.{CONFIG.lower()}.plq110_cpu0*"
+    kernels = sorted(path for path in kernel_obj.glob(pattern) if path.is_file())
     REPORT["kernel_candidates"] = []
     for path in kernels:
         data = path.read_bytes()
@@ -407,7 +442,7 @@ def build():
             "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
             "load_commands": commands, "use": "fileset input" if ARCH == "arm64e" else "standalone"})
         run(["xcrun", "otool", "-l", output], log=output.name + ".load-commands.txt")
-    assert REPORT["kernel_candidates"], "make all produced no MH_EXECUTE mach.development.plq110_cpu0*"
+    assert REPORT["kernel_candidates"], f"make all produced no MH_EXECUTE {pattern}"
     REPORT["full_kernel"] = "linked by official make all target"
     REPORT["status"] = ("arm64e prelink input; requires local boot collection" if ARCH == "arm64e"
                         else "complete CPU0 XNU executable linked; hardware not tested")

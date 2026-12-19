@@ -20,9 +20,11 @@ All six objects, the `ld -r` link and a complete official `make all` kernel are 
 
 Apple source objects use XNU's `BUILD_WERROR=0` because Xcode 16.4 reports existing override and unused-variable warnings. The two external components retain `-Wall -Wextra -Werror`; their individual command files list the compatibility warning exceptions.
 
+The arm64e target selects RELEASE to match the collection's IOKit virtual interfaces. The RELEASE profile keeps `secure_kernel` and retains printf and kprintf text. The kernel and libpthread use the same configuration. The public Nuwa [overflow layout](https://github.com/pubglite55/UniXNU-nuwa/blob/d82fc195e22df547770e56ae16648db91c1be429/patches/xnuprelink/0001-fileset-allocate-overflowing-segments.patch) puts native code after the retained modules in separate root RX segments. XNU accounts for the original module text independently of the new native text and data ranges.
+
 Artifact `ace6-xnu-11417-cpu0-<arch>` contains:
 
-- The linked `mach.development.plq110_cpu0` when final linking completes, plus available unstripped variants.
+- The linked `mach.release.plq110_cpu0` (arm64e) or `mach.development.plq110_cpu0` (arm64) when final linking completes, plus available unstripped variants.
 - Actual Mach-O `MH_OBJECT` files and the two single-member static archives.
 - The separate relocatable partial-link result when the linker accepts the object set.
 - Source pins, licenses, compiler commands, build logs and source adaptation diff.
