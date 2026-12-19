@@ -1,0 +1,30 @@
+name: Ace 6 Annibale DRM iOS shim
+on:
+  workflow_dispatch:
+  push:
+    branches: [ace6-drm]
+    paths: ['ace6-drm/**', '.github/workflows/ace6-drm.yml']
+permissions:
+  contents: read
+jobs:
+  annibale-drm:
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Build the fixed public shim and link with iOS IOKit
+        run: python ace6-drm/build.py --out "$RUNNER_TEMP/ace6-drm/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ace6-annibale-drm-arm64e
+          path: ${{ runner.temp }}/ace6-drm/out/
+          if-no-files-found: error
+          retention-days: 7
