@@ -60,7 +60,7 @@ static void io_slots(std::ostream &out, const NmAirIoSlot *slots, uint32_t count
 
 static bool reflection(const std::string &path, const NmAirReflection &r)
 {
-    // This pair has one explicit sampled texture and sampler; export their real bindings.
+    // Export the sampled texture, sampler and tint buffer bindings.
     // The native .nmir3 cache also retains the complete original C ABI reflection.
     std::ofstream out(path);
     out << "{\n";
@@ -227,8 +227,8 @@ int main(int argc, char **argv)
             ++varying_count;
         }
     }
-    CHECK(varying_count == 1 && fs.binding_count == 2);
-    uint32_t texture_count = 0, sampler_count = 0;
+    CHECK(varying_count == 1 && fs.binding_count == 3);
+    uint32_t texture_count = 0, sampler_count = 0, tint_count = 0;
     for (uint32_t i = 0; i < fs.binding_count; ++i) {
         const auto &b = fs.bindings[i];
         CHECK(b.metal_index == 0 && b.desc_set == 1);
@@ -238,9 +238,12 @@ int main(int argc, char **argv)
         } else if (b.kind == NM_AIR_BIND_SAMPLER) {
             CHECK(b.desc_slot == 160);
             ++sampler_count;
+        } else if (b.kind == NM_AIR_BIND_BUFFER_CONSTANT) {
+            CHECK(b.desc_slot == 0);
+            ++tint_count;
         } else CHECK(false);
     }
-    CHECK(texture_count == 1 && sampler_count == 1);
+    CHECK(texture_count == 1 && sampler_count == 1 && tint_count == 1);
     CHECK(fs.fs_mrt_written_mask == 1 && fs.output_count == 1);
     const auto &color = fs.outputs[0];
     CHECK(color.location == 0 && color.compmask == 15u);

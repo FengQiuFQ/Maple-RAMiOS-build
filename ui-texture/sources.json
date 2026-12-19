@@ -24,6 +24,7 @@
   "metal_standard": "ios-metal2.3",
   "vertex_function": "ace6_ui_texture_vertex",
   "fragment_function": "ace6_ui_texture_fragment",
+  "tint": "fragment constant float4 at buffer(0), descriptor set 1, slot 0",
   "base_pair_run": 50503179341,
   "sampler": "explicit sampler(0), normalized linear clamp-to-edge, one mip",
   "source_texture": "linear BGRA8 UNORM"

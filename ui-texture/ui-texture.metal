@@ -21,7 +21,8 @@ vertex Ace6TextureVertex ace6_ui_texture_vertex(uint vid [[vertex_id]])
 
 fragment float4 ace6_ui_texture_fragment(
     Ace6TextureVertex in [[stage_in]],
-    texture2d<float> source [[texture(0)]], sampler sourceSampler [[sampler(0)]])
+    texture2d<float> source [[texture(0)]], sampler sourceSampler [[sampler(0)]],
+    constant float4 &tint [[buffer(0)]])
 {
-    return source.sample(sourceSampler, in.uv);
+    return source.sample(sourceSampler, in.uv) * tint;
 }

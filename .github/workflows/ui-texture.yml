@@ -1,7 +1,7 @@
-name: NativeMetal A830 sampled UI texture shader pair
+name: NativeMetal A830 textured layer with fragment UBO
 on:
   push:
-    branches: [a830-ui-texture]
+    branches: [a830-ui-ubo]
     paths: ['ui-texture/**', '.github/workflows/ui-texture.yml']
 permissions:
   actions: read
@@ -32,7 +32,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: a830-ui-texture-pair
+          name: a830-ui-ubo-pair
           path: |
             ${{ runner.temp }}/pair/
             !${{ runner.temp }}/pair/compile-pair
