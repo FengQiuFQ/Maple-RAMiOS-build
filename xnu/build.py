@@ -205,7 +205,7 @@ def build():
     REPORT["status"] = "CPU0 objects including start.o and relocatable platform link built"
     REPORT["full_kernel"] = "not linked; official make all log is full-kernel.log"
     run(["make", "all", *common], cwd=XNU, env=env, log="full-kernel.log")
-    kernels = [path for path in (BUILD / "sym").rglob("mach_kernel*") if path.is_file()]
+    kernels = list(kernel_obj.glob("mach.development.plq110_cpu0"))
     REPORT["kernel_candidates"] = []
     for path in kernels:
         data = path.read_bytes()
@@ -218,7 +218,7 @@ def build():
         shutil.copy2(path, output)
         REPORT["kernel_candidates"].append({"name": output.name, "kind": "MH_EXECUTE",
             "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
-    assert REPORT["kernel_candidates"], "make all produced no MH_EXECUTE mach_kernel"
+    assert REPORT["kernel_candidates"], "make all produced no MH_EXECUTE mach.development.plq110_cpu0"
     REPORT["full_kernel"] = "linked by official make all target"
     REPORT["status"] = "complete CPU0 XNU executable linked; hardware not tested"
 
