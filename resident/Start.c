@@ -41,9 +41,8 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   KERNEL Kernel;
   LAYOUT Layout;
   UINT64 Address, Entry;
-  STATIC CONST CHAR8 Command[] = "-v serial=0 cpus=1";
 
-  if (CompareMem (Box, "AC6XNU01", 8) || CompareMem (Tree, "AC6TREE1", 8) ||
+  if (CompareMem (Box, "AC6XNU02", 8) || CompareMem (Tree, "AC6TREE1", 8) ||
       TreeBytes > 16384 - 16 || (UINTN)Source < 0xA8000000ULL || (UINTN)Source >= 0xB8000000ULL ||
       Bytes > 0xB8000000ULL - (UINTN)Source) return EFI_BAD_BUFFER_SIZE;
   if (CalculateCrc32 (Source, Bytes) != U32 (Box + 12) ||
@@ -71,7 +70,7 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   Args->TopOfKernelData = Address + Layout.Used;
   Args->DeviceTree = Args->VirtualBase + (Layout.Tree - Args->PhysicalBase);
   Args->DeviceTreeLength = (UINT32)TreeBytes;
-  CopyMem (Args->CommandLine, Command, sizeof (Command));
+  CopyMem (Args->CommandLine, Box - sizeof (Args->CommandLine), sizeof (Args->CommandLine));
   CopyMem ((VOID *)(UINTN)Layout.Tree, Tree + 16, TreeBytes);
   Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
   if (EFI_ERROR (Status)) return Status;
