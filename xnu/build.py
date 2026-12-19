@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 
 ROOT = Path(__file__).resolve().parent
 DEPS, BUILD, OUT = (ROOT / name for name in ("deps", "build", "out"))
@@ -233,6 +234,49 @@ def audit(path):
             "kind": "MH_OBJECT", "architecture": ARCH, "deployment": deployment}
 
 
+def export_link_kit(xnu, kernel, sdk):
+    """Keep the actual ordered final-link inputs, not the stripped executable."""
+    args = (kernel / "kernel-link.argv").read_text().splitlines()
+    assert "-filelist" in args and "-Wl,-add_split_seg_info" in args and "-Wl,-kernel" in args
+    objects = (kernel / "link.filelist").read_text().splitlines()
+    files = [kernel / p for p in objects]
+    files += [kernel / p for p in args if p.endswith(".o") and not p.startswith("-")]
+    files += [kernel / p for p in ("kernel-link.argv", "link.filelist", ".LDFLAGS", "all-kpi.exp",
+                                    "all-alias.exp", "symbolsets.plist", "iokit/RELEASE/IOPlatformExpert.cpo.json",
+                                    "bsd/RELEASE/kern_clock.o.json", "osfmk/RELEASE/prng_random.o.json")]
+    files += [BUILD / "kernel-hmac.bin", BUILD / "pthread/libpthread_kernel.a",
+              sdk / "usr/local/lib/kernel/libfirehose_kernel.a", OUT / "libArmCpu.a", OUT / "libArmDTPlatform.a"]
+    # Only headers from the open-source checkouts and their generated trees.
+    for directory in (kernel.parent / "EXPORT_HDRS", kernel, sdk / "usr/include", sdk / "usr/local/include",
+                      sdk / "System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform",
+                      xnu / "EXTERNAL_HEADERS", xnu / "iokit", xnu / "pexpert", xnu / "osfmk", xnu / "bsd"):
+        files += [p for p in directory.rglob("*") if p.suffix in (".h", ".inc", ".def") and
+                  p.is_file() and p.resolve().is_relative_to(ROOT)]
+    archive = BUILD / "plq110-link-kit.tar.gz"
+    with tarfile.open(archive, "w:gz", compresslevel=1, dereference=True) as tar:
+        for path in sorted(set(files)):
+            assert path.resolve().is_relative_to(ROOT), path
+            tar.add(path, path.relative_to(ROOT).as_posix(), recursive=False)
+    with archive.open("rb") as stream:
+        REPORT["link_kit"] = {"objects_in_filelist": len(objects), "root": str(ROOT),
+                              "directory": str(kernel.relative_to(ROOT)), "bytes": archive.stat().st_size,
+                              "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+
+
+def build_ufs(kernel, native):
+    tool = ROOT / "ufs/build.py"
+    source = BUILD / "ufs/source"
+    run([sys.executable, tool, "prepare", "--source", source, "--archives", DEPS / "ufs"],
+        log="ufs-prepare.log")
+    for name in source.glob("LICENSE*"):
+        shutil.copy2(name, OUT / "licenses" / name.name)
+    objcopy = Path(os.environ["ANDROID_NDK_HOME"]) / "toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-objcopy"
+    run([sys.executable, tool, "objects", "--source", source, "--out", OUT / "ufs",
+         "--cxx-recipe", kernel / "iokit/RELEASE/IOPlatformExpert.cpo.json",
+         "--kernel", native, "--objcopy", objcopy], log="ufs-objects.log")
+    REPORT["ufs"] = "read-only transport and storage archive; separate from the CPU0 link"
+
+
 def build():
     for name, (repository, revision) in SOURCES.items():
         directory = DEPS / name
@@ -372,11 +416,15 @@ def build():
     replace(XNU / "bsd/sys/make_symbol_aliasing.sh",
             'AVAILABILITY_PL="${SDKROOT}/${DRIVERKITROOT}/usr/local/libexec/availability.pl"',
             'AVAILABILITY_PL="${XNU_AVAILABILITY_PL}"')
+    # Capture each expanded driver argument in precisely the invocation used by make.
+    link = "$(LD) $(LDFLAGS_KERNEL) $(LDFLAGS_KERNEL_ONLY) -filelist link.filelist $(filter %.o,$+) -o $@ $(LD_KERNEL_LIBS) $(LD_KERNEL_ARCHIVES)"
+    replace(XNU / "makedefs/MakeInc.kernel", "\t$(_v)" + link,
+            "\t@printf '%s\\n' " + link + " > kernel-link.argv\n\t$(_v)" + link)
     run(["git", "diff", "--", "pexpert", "osfmk/arm64/proc_reg.h", "osfmk/arm64/start.s",
          "bsd/sys/make_symbol_aliasing.sh", "EXTERNAL_HEADERS/CoreEntitlements",
          "bsd/net/necp_client.c", "bsd/kern/kern_exec.c", "osfmk", "config/MASTER",
          "iokit/KernelConfigTables.cpp", "libkern/c++/OSKext.cpp", "security/mac_base.c", "config/Private.arm64.exports",
-         "makedefs/MakeInc.def"],
+         "makedefs/MakeInc.def", "makedefs/MakeInc.kernel"],
         cwd=XNU, log="xnu-source.diff.txt")
     iphone_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).stdout.strip()
     env = os.environ | {"XNU_AVAILABILITY_PL": str(SDK / "usr/local/libexec/availability.pl")}
@@ -553,6 +601,9 @@ def build():
     if result.returncode:
         REPORT["status"] += "; make all post-link steps failed"
         raise subprocess.CalledProcessError(result.returncode, result.args)
+    if ARCH == "arm64e":
+        export_link_kit(XNU, kernel_obj, SDK)
+        build_ufs(kernel_obj, OUT / "mach.release.plq110_cpu0.unstripped.noctf")
 
 
 try:

@@ -37,7 +37,9 @@ Artifact `ace6-xnu-11417-cpu0-<arch>` contains:
 - Mach-O architecture / deployment checks, SHA256 values and unresolved-symbol listings.
 - A JSON report of completed objects; a failed compilation stops the build and preserves its log.
 
-The complete CPU0 kernel has linked from the selected XNU sources, machine interfaces and support archives. The full `make all` target still reports missing entries in the published export sets; a standalone executable and complete KPI/export packaging are separate results. See [RESULTS.md](RESULTS.md) for the measured build state.
+The arm64e RELEASE build passes `make all`, including the selected export sets. See [RESULTS.md](RESULTS.md) for measured build results.
+
+The separate link kit preserves the original ordered object list, per-argument final link command, generated headers, public source headers, build recipes and support archives. Xcode, the platform SDK and the compiler runtime are not redistributed. The UFS build uses the same IOKit recipe for the read-only controller, the open IOStorageFamily base and the KTM block device. The storage archive is not linked into the CPU0 image. The source revisions and digests are recorded in [ufs/sources.json](ufs/sources.json); device-specific inputs are not build inputs.
 
 The complete target installs this XNU release's kernel headers, compiles `libdispatch-1521.140.2`'s real `libfirehose_kernel` Xcode target, and force-loads the two platform archives. Its IOKit config table contains the selected `ArmCpu` and `ArmDTPlatform` personalities from the pinned upstream recipe. `NO_MONITOR=1` selects the same absent-Apple-reset-monitor ABI declaration used by Apple's public VMAPPLE and BCM2837 board headers; secondary CPU start remains ArmCpu's PSCI path. This does not enable a page-protection monitor or validate suspend/resume.
 

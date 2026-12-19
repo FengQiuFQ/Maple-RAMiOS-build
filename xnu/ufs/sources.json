@@ -1,0 +1,145 @@
+{
+  "xnu": {
+    "repo": "apple-oss-distributions/xnu",
+    "commit": "43a90889846e00bfb5cf1d255cdc0a701a1e05a4",
+    "version": "11417.140.69",
+    "profile": "PLQ110_CPU0",
+    "architecture": "arm64e",
+    "minimum_ios": "18.0"
+  },
+  "sources": [
+    {
+      "repo": "int57214152/UniXNU-ktm",
+      "commit": "23e6cfef54b63ab0d1eaf2d19ad46ff9aa4483af",
+      "url": "https://codeload.github.com/int57214152/UniXNU-ktm/tar.gz/23e6cfef54b63ab0d1eaf2d19ad46ff9aa4483af",
+      "sha256": "9c232025370be42ec3c1ba48131f333a6967c983def1f616e994432ee7c167ed",
+      "files": {
+        "package/KtmUfsBlock.cpp": {
+          "path": "reference/KtmUfsBlock.cpp",
+          "sha256": "259273ea584875127f706bdade414df8324950f10c76be448534fc33c27561b2"
+        },
+        "package/KtmUfsBlock.h": {
+          "path": "KtmUfsBlock.h",
+          "sha256": "670a31800723a96dacd13d8a19f7407a8919ef801f93f0235099a6c726924547"
+        },
+        "package/KtmUfsInspect.cpp": {
+          "path": "reference/KtmUfsInspect.cpp",
+          "sha256": "f3fe015735f11f8305ecabaabc5e02557996a8b160d7d451a2e39412bdc5f6d0"
+        },
+        "package/KtmUfsGptProbe.h": {
+          "path": "reference/KtmUfsGptProbe.h",
+          "sha256": "e5fe19c5c67fb951ec5dddac76cae67e5a32d0449b49341a4308475b9c93cb60"
+        }
+      }
+    },
+    {
+      "repo": "IssacL04/UniXNU-Pagani-Drivers",
+      "commit": "f5017376415268fd39dcf0b3fd68a94661cee078",
+      "url": "https://codeload.github.com/IssacL04/UniXNU-Pagani-Drivers/tar.gz/f5017376415268fd39dcf0b3fd68a94661cee078",
+      "sha256": "cc0403995944c7ed1520f899dbf8571e305791ff3023ba46f080c0fdadfff08e",
+      "files": {
+        "drivers/NativeUfs/RootQueue.h": {
+          "path": "RootQueue.h",
+          "sha256": "3a22f86e432446a3cd7267078c195cfca5b8bb1c2bd55741e67d265de97c6447"
+        },
+        "drivers/NativeUfs/RootCommands.h": {
+          "path": "RootCommands.h",
+          "sha256": "3393931e2faa78fbf45622e9c028d8adebb1c2219378112884c7cae08eeb182b"
+        },
+        "drivers/NativeUfs/RootTransportLayout.h": {
+          "path": "RootTransportLayout.h",
+          "sha256": "77699362f09e103ceda0d5f216d0be7749cdc1e88c6143ddd15ceb11dfd42e91"
+        },
+        "drivers/NativeUfs/RootWindowRead.h": {
+          "path": "RootWindowRead.h",
+          "sha256": "e8d98556290cf540204227f863b043eb09996bb87d38e1d6894b83b351c8d112"
+        },
+        "drivers/NativeUfs/RootDiagnostics.h": {
+          "path": "RootDiagnostics.h",
+          "sha256": "f9a8b13aba2b0a7b8ea43298689647a1261e08ff40cfad02ef09db3d41754c48"
+        },
+        "drivers/NativeUfs/TransferPoll.h": {
+          "path": "TransferPoll.h",
+          "sha256": "c6767cd5987407419b02531261bf2fd74bae01494600dd88f97f99f3929dbca8"
+        },
+        "LICENSE": {
+          "path": "LICENSE.Pagani",
+          "sha256": "5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b"
+        },
+        "drivers/NativeUfs/LICENSE": {
+          "path": "LICENSE.NativeUfs",
+          "sha256": "d3cdce3b19df47f2e4dcafdfd54909eb9bc64ac722645ceb1feae58695c97b09"
+        }
+      }
+    },
+    {
+      "repo": "IssacL04/UniXNU-sm8750-common",
+      "commit": "669bceeaadc298e085f33d393c941eaca9e2c08c",
+      "url": "https://codeload.github.com/IssacL04/UniXNU-sm8750-common/tar.gz/669bceeaadc298e085f33d393c941eaca9e2c08c",
+      "sha256": "f202735c4bf9590d8d6114e6d6c4e1d206a2a2515a8a30fbddac65fd6f3b8c06",
+      "files": {
+        "kits/Sm8750Platform/GccUfs.h": {
+          "path": "include/Sm8750Platform/GccUfs.h",
+          "sha256": "edc7538c868dae6d3c7413c7249a84d6dd9869fa4a320b1c536826420877bb85"
+        },
+        "LICENSE": {
+          "path": "LICENSE.Sm8750Platform",
+          "sha256": "5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b"
+        }
+      }
+    },
+    {
+      "repo": "apple-oss-distributions/IOStorageFamily",
+      "commit": "1b96f8f04b9dff4dc0277ac43625bf694e62c5aa",
+      "url": "https://codeload.github.com/apple-oss-distributions/IOStorageFamily/tar.gz/1b96f8f04b9dff4dc0277ac43625bf694e62c5aa",
+      "sha256": "6b58a80679833165359315f9a0d512bdb2745a117107d3557724a6b5219fb4fd",
+      "files": {
+        "IOBlockStorageDevice.h": {
+          "path": "include/IOKit/storage/IOBlockStorageDevice.h",
+          "sha256": "afe6609327355c84a70f764c55291d41931e47dedbfb49dc9a2b3601902cdd9c"
+        },
+        "IOMedia.h": {
+          "path": "include/IOKit/storage/IOMedia.h",
+          "sha256": "f8d96b002ec37bdc32e8b715394b8324e399f73ede88ac5d2d9770780e7a3bab"
+        },
+        "IOStorage.h": {
+          "path": "include/IOKit/storage/IOStorage.h",
+          "sha256": "9f8125d6b4fc3915185960f571ba5007ff59bbad362199dddd67c005b294f540"
+        },
+        "IOStorageDeviceCharacteristics.h": {
+          "path": "include/IOKit/storage/IOStorageDeviceCharacteristics.h",
+          "sha256": "eb054c1ac78d6d893b1c60221aeedad4edddec735836a76924aef722469b2be4"
+        },
+        "IOStorageProtocolCharacteristics.h": {
+          "path": "include/IOKit/storage/IOStorageProtocolCharacteristics.h",
+          "sha256": "704a61da21588227bda6e0fdacadf24e763fe36ff2e215da47b7d922cd619649"
+        },
+        "IOStorageControllerCharacteristics.h": {
+          "path": "include/IOKit/storage/IOStorageControllerCharacteristics.h",
+          "sha256": "5a187d3e33b5a45d1a55b798d80b2973ea5da1b55735f7a6bef5acec024fc844"
+        },
+        "APPLE_LICENSE": {
+          "path": "LICENSE.IOStorageFamily",
+          "sha256": "e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b"
+        },
+        "IOBlockStorageDevice.cpp": {
+          "path": "reference/IOBlockStorageDevice.cpp",
+          "sha256": "91391448f3abced8238f71cce6b9f1062bd22e43994243e25c86df3e73ffd848"
+        }
+      }
+    }
+  ],
+  "overlays": {
+    "Ace6Ufs.h": "f5e4be2a3b27a940c683ae249b531baeadc005dff593951f5de6d03772969785",
+    "Ace6UfsTransport.cpp": "12d8f7583f078b5ad5a35451a9346a7e89498e40412fdd75f35a02e12d252d3d"
+  },
+  "units": [
+    "Ace6UfsTransport.cpp",
+    "IOBlockStorageDevice.cpp",
+    "KtmUfsBlock.cpp"
+  ],
+  "adapted": {
+    "IOBlockStorageDevice.cpp": "fbaa4d0facec017f273a6e2e3331ac523a4ce54802381c12f36d103c04310c8f",
+    "KtmUfsBlock.cpp": "bf0671e785e41f0a4462807884ca0523e5076d041f5ce44ff6c74126af333baf"
+  }
+}

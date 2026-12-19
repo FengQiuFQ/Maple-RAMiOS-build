@@ -1,5 +1,7 @@
 # CPU0 full-build result — 2026-12-19
 
+Run [50485457687](https://github.com/FengQiuFQ/Maple-RAMiOS-build/actions/runs/50485457687), commit `02af056b711f8caf0c0ac782166358f82598321e`, passed the arm64e RELEASE build with the D74AP void initializer using the actual MAC registration result. The unstripped no-CTF executable has 16,858,248 bytes, SHA-256 `8ac8a41cfc0d10322d307fece5e27453aab15f64f33ac6e61fe9c338667ec5c8`, entry `0xfffffff007306488`, zero undefined symbols, chained fixups and split-segment relocation data. It contains no Apple device collection, system volume or GPU firmware.
+
 Run [50480240293](https://github.com/FengQiuFQ/Maple-RAMiOS-build/actions/runs/50480240293), commit `05d281cfba2f15ed7d498197db031b467095d551`, passed the complete arm64e RELEASE build and export checks. The unstripped no-CTF executable is 16,840,952 bytes, SHA-256 `924dfdee131329927ddf266fed2a6b0894abe7bc5341705b84ec4e5fc9273bcd`. It contains chained fixups and split-segment relocation data. Its link-time entry is `0xfffffff007306488`. This is an input for local prelink, not an on-device result.
 
 Run `50476515301`, source `e37a142631535fde1d21126e2e22109c5621be26`, completed at 10:34 UTC and retained all three real executable variants. The collector completed every Mach-O audit, then reported the unchanged `make all` export-set failure. Local parsing matched all sizes and hashes, confirmed zero undefined symbols, and found identical `__TEXT_EXEC` bytes across all three variants and the previous run.
