@@ -25,9 +25,6 @@ def verify(source):
     for name, expected in LOCK["files"].items():
         if digest(source / name) != expected:
             raise ValueError(f"Source digest differs: {name}")
-    for name in ("apfs_lib.h", "apfs_format.h"):
-        if digest(source / "include/miscfs/apfs" / name) != LOCK["files"]["common/fs/apfs/" + name]:
-            raise ValueError(f"APFS include digest differs: {name}")
 
 
 def prepare(args):
@@ -46,10 +43,6 @@ def prepare(args):
             output = source / name
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(upstream.extractfile(prefix + name).read())
-    apfs = source / "include/miscfs/apfs"
-    apfs.mkdir(parents=True, exist_ok=True)
-    for name in ("apfs_lib.h", "apfs_format.h"):
-        shutil.copy2(source / "common/fs/apfs" / name, apfs / name)
     verify(source)
     shutil.copy2(HERE / "sources.json", source)
     print(f"Prepared {len(LOCK['files'])} public files, {len(LOCK['units'])} compilation units: {source}")
@@ -71,13 +64,17 @@ def install_pmap(args):
     print(f"Installed unchanged PLQ110 PAS13 window in {target}; pmap object compilation is next")
 
 
-def recipe(path):
+def recipe(path, component):
     row = json.loads(path.read_text(encoding="utf-8").strip().rstrip(","))
     arguments = row["arguments"]
     if not any(arg.startswith("--target=arm64e-apple-ios18.") for arg in arguments):
         raise ValueError(f"Expected arm64e iOS 18 XNU recipe: {path}")
     if "ARM64_BOARD_CONFIG_PLQ110_CPU0" not in arguments:
         raise ValueError(f"Expected PLQ110_CPU0 XNU recipe: {path}")
+    if f"/{component}/" not in row["file"].replace("\\", "/"):
+        raise ValueError(f"Expected a real {component} component recipe: {path}")
+    if component == "bsd" and not any(arg in ("BSD_KERNEL_PRIVATE", "-DBSD_KERNEL_PRIVATE") for arg in arguments):
+        raise ValueError(f"Expected BSD_KERNEL_PRIVATE from the XNU BSD recipe: {path}")
     command, index = [], 0
     while index < len(arguments):
         arg = arguments[index]
@@ -124,17 +121,19 @@ def objects(args):
     source, out = args.source.resolve(), args.out.resolve()
     verify(source)
     out.mkdir(parents=True, exist_ok=True)
-    recipes = {".c": recipe(args.c_recipe), ".cpp": recipe(args.cxx_recipe)}
+    recipes = {".c": recipe(args.c_recipe, "bsd"), ".cpp": recipe(args.cxx_recipe, "iokit")}
+    adapters = [HERE / "Ace6GpuFirmware.c", args.irq_source.resolve()]
+    units = [(name, source / name) for name in LOCK["units"]] + [(path.name, path) for path in adapters]
     report = {"target": LOCK["xnu"], "kernel_source": LOCK["kernel"], "objects": {},
               "recipes": {"c": digest(args.c_recipe), "cxx": digest(args.cxx_recipe)},
+              "adapters": {path.name: {"bytes": path.stat().st_size, "sha256": digest(path)} for path in adapters},
               "kernel_link": "not performed", "hardware": "not run"}
     includes = [source / "xnu26/files/bsd", source / "xnu26/files/iokit/Kernel",
-                source / "common/drivers/board/ace6", source / "include"]
+                source / "common/drivers/board/ace6"]
     paths = []
     report["failed"] = []
     try:
-        for unit in LOCK["units"]:
-            path = source / unit
+        for unit, path in units:
             target = out / (path.stem + ".o")
             command, cwd = recipes[path.suffix]
             flags = [value for directory in includes for value in ("-I", str(directory))]
@@ -159,7 +158,8 @@ def objects(args):
         archive = out / "libace6_annibale.a"
         run(["xcrun", "ar", "rcs", archive, partial], out, out / "archive.log")
         report["archive"] = {"bytes": archive.stat().st_size, "sha256": digest(archive)}
-        imports = run(["xcrun", "nm", "-uj", partial], out, out / "required-symbols.txt")
+        imports = run(["xcrun", "nm", "-uj", partial], out, out / "required-symbols.log")
+        (out / "required-symbols.txt").write_text(imports, encoding="utf-8")
         report["required_symbols"] = sorted(set(imports.splitlines()))
         if args.kernel:
             symbols = run(["xcrun", "nm", "-Uj", args.kernel.resolve()], out, out / "kernel-symbols.txt")
@@ -187,8 +187,9 @@ def main():
     pmap.add_argument("--xnu", type=Path, required=True, help="XNU 11417 build source copy")
     build = commands.add_parser("objects", help="compile against XNU's generated SDK and real recipes")
     build.add_argument("--source", type=Path, default=WORK / "prepared")
-    build.add_argument("--c-recipe", type=Path, required=True, help="kern_clock.o.json from XNU 11417 PLQ110_CPU0 BSD")
+    build.add_argument("--c-recipe", type=Path, required=True, help="bsd/RELEASE/kern_clock.o.json from XNU 11417 PLQ110_CPU0")
     build.add_argument("--cxx-recipe", type=Path, required=True, help="IOPlatformExpert.cpo.json from the same XNU build")
+    build.add_argument("--irq-source", type=Path, required=True, help="the public Ace6HfiIrq.c adapter")
     build.add_argument("--out", type=Path, default=WORK / "out")
     build.add_argument("--kernel", type=Path, help="compare imports with this unstripped CPU0 kernel")
     args = parser.parse_args()

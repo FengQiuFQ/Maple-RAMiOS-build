@@ -453,6 +453,7 @@ def build():
         run([sys.executable, gpu, "objects", "--source", source,
              "--c-recipe", bsd / "kern_clock.o.json",
              "--cxx-recipe", kernel_obj / "iokit" / CONFIG / "IOPlatformExpert.cpo.json",
+             "--irq-source", ROOT / "a830/irq/Ace6HfiIrq.c",
              "--out", OUT / "a830"], env=env, log="a830-objects.log")
         pmap_build.check_returncode()
         REPORT["status"] = "A830 archive and PLQ110 pmap object built"

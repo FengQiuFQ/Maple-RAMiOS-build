@@ -32,7 +32,6 @@
     "xnu26/files/bsd/dev/annibale/annibale_gpu_dispatch.c",
     "xnu26/files/bsd/dev/annibale/annibale_rpmh.c",
     "xnu26/files/bsd/dev/annibale/annibale_scm.c",
-    "xnu26/files/bsd/dev/annibale/annibale_image.c",
     "xnu26/files/iokit/Kernel/AnnibaleGPU.cpp"
   ],
   "files": {
@@ -40,8 +39,6 @@
     "LICENSE.APSL": "e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b",
     "common/drivers/board/ace6/Sm8750Scm.h": "8a0637854d90f3326527c1366b8d59e7a1dbb88fb3fc2750b6f7663a3dd469a4",
     "common/drivers/board/ace6/Sm8750Scm.inc": "db5bb926edc9c17a441a6b5b8727cb350327c797ef11a5f8fced636a203997ac",
-    "common/fs/apfs/apfs_format.h": "76dd514852fb479e01d519485e12c955347a46494e770f5e019d213fdb219aa2",
-    "common/fs/apfs/apfs_lib.h": "f2a725c95eec1a45e20b73ee8a8ce66ad8ee6a8d4b3c790dfd2b2d0b556646cd",
     "common/kernel/overlay/osfmk/arm/pmap/ace6_zap_window.inc": "37fd3ffa2f018c991f4e639f9c4a8bfa7a51fe00acdf927c166d4c26d5496c9e",
     "common/kernel/overlay/osfmk/arm/pmap/ace6_zap_window_abi.h": "828bb94bb25bee5b13d26d86c6d8b8a381b178d94351524352ff5917f8e0262f",
     "xnu26/files/bsd/dev/adreno8/ExactZapWindow.h": "828bb94bb25bee5b13d26d86c6d8b8a381b178d94351524352ff5917f8e0262f",
@@ -73,7 +70,6 @@
     "xnu26/files/bsd/dev/adreno8/adreno8_zap.c": "90b8ad96aaefa1610dc139a2b78443e27f3b80094add31a287b37deadc1ed589",
     "xnu26/files/bsd/dev/adreno8/adreno8_zap_private.h": "07e044be76f4139742c2a5233a89ec88ccb9cf7d09bebe0df44424c9d02888e8",
     "xnu26/files/bsd/dev/annibale/annibale_gpu_dispatch.c": "7cf2ed999d4b8c5b7739d16808d88e4c5b497301b032943225f45cd907f084a9",
-    "xnu26/files/bsd/dev/annibale/annibale_image.c": "a15d40815c758dd4cc5d3d137cc617de21850fbdcb4c9ebd822e545a8e5d13aa",
     "xnu26/files/bsd/dev/annibale/annibale_rpmh.c": "1bd469c08c097912e8503611e27838a1ce117536edf824ef4ae60305459657ac",
     "xnu26/files/bsd/dev/annibale/annibale_scm.c": "08558f0f7ccf7b3ac3e005be8dbc7b4a450648f31bfdf0b9b1b2186a56055f28",
     "xnu26/files/bsd/sys/annibale_input.h": "1f40e754c0bf0b41e9755feabd5a35d1dc8f927542a14b438f5fffeb63c4cb4e",
