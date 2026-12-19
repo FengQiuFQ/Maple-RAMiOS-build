@@ -14,9 +14,11 @@ DEPS, BUILD, OUT = (ROOT / name for name in ("deps", "build", "out"))
 for directory in (DEPS, BUILD, OUT):
     directory.mkdir(exist_ok=True)
 SOURCES = json.loads((ROOT / "sources.json").read_text())
+ARCH = os.environ.get("XNU_ARCH", "arm64e")
+assert ARCH in ("arm64", "arm64e"), ARCH
 REPORT = {
     "target": "PLQ110 / SM8750 / CPU0 / D74AP iOS 18.6.2 22G100",
-    "source_version": "11417.140.69", "triple": "arm64e-apple-ios18.0",
+    "source_version": "11417.140.69", "triple": ARCH + "-apple-ios18.0",
     "build_revision": os.environ.get("GITHUB_SHA"), "run_id": os.environ.get("GITHUB_RUN_ID"),
     "sources": SOURCES, "objects": {}, "archives": {},
     "full_kernel": "not linked; this build contains component and entry objects",
@@ -46,7 +48,7 @@ def replace(path, old, new):
 def audit(path):
     data = path.read_bytes()
     magic, cpu, subtype, kind, count = struct.unpack_from("<5I", data)
-    assert (magic, cpu, subtype & 0xFF, kind) == (0xFEEDFACF, 0x100000C, 2, 1), path
+    assert (magic, cpu, subtype & 0xFF, kind) == (0xFEEDFACF, 0x100000C, 2 if ARCH == "arm64e" else 0, 1), path
     offset, deployment = 32, None
     for _ in range(count):
         command, size = struct.unpack_from("<II", data, offset)
@@ -59,7 +61,7 @@ def audit(path):
     run(["xcrun", "nm", "-u", path], log=path.name + ".undefined.txt")
     run(["xcrun", "otool", "-l", path], log=path.name + ".load-commands.txt")
     return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-            "kind": "MH_OBJECT", "architecture": "arm64e", "deployment": deployment}
+            "kind": "MH_OBJECT", "architecture": ARCH, "deployment": deployment}
 
 
 def build():
@@ -151,7 +153,7 @@ def build():
     common = ["SDKROOT=iphoneos", "SDKVERSION=18.0", "ARCH_CONFIGS=ARM64",
               "MACHINE_CONFIGS=PLQ110_CPU0", "SUPPORTED_ARM64_MACHINE_CONFIGS=PLQ110_CPU0",
               "MACHINE_FLAGS_ARM64_PLQ110_CPU0=-DARM64_BOARD_CONFIG_PLQ110_CPU0 -march=armv8.3-a",
-              "KERNEL_CONFIGS=DEVELOPMENT", "ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e",
+              "KERNEL_CONFIGS=DEVELOPMENT", "ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=" + ARCH,
               "RC_ProjectSourceVersion=11417.140.69", "RC_DARWIN_KERNEL_VERSION=24.6.0",
               "CFLAGS_EXTRA=-DIMAGE4_STRIP_AVAILABILITY=1",
               "BUILD_LTO=0", "BUILD_WERROR=0", "MAKEJOBS=-j3", "OBJROOT=" + str(OBJ),
@@ -174,7 +176,7 @@ def build():
     firehose_config.write_text(text)
     run(["xcodebuild", "install", "-project", DEPS / "libdispatch/libdispatch.xcodeproj",
          "-target", "libfirehose_kernel", "-configuration", "Release", "-sdk", "iphoneos",
-         "-jobs", "3", "ARCHS=arm64e", "VALID_ARCHS=arm64e", "ONLY_ACTIVE_ARCH=NO",
+         "-jobs", "3", "ARCHS=" + ARCH, "VALID_ARCHS=" + ARCH, "ONLY_ACTIVE_ARCH=NO",
          "PRODUCT_NAME=firehose_kernel",
          "IPHONEOS_DEPLOYMENT_TARGET=18.0", "CODE_SIGNING_ALLOWED=NO",
          "GCC_TREAT_WARNINGS_AS_ERRORS=NO", "OBJROOT=" + str(BUILD / "firehose/obj"),
@@ -244,7 +246,7 @@ def build():
 
     members = [OUT / name for name in REPORT["objects"]]
     partial = OUT / "plq110-cpu0-platform.partial.o"
-    run(["xcrun", "ld", "-r", "-arch", "arm64e", "-platform_version", "ios", "18.0", "18.5",
+    run(["xcrun", "ld", "-r", "-arch", ARCH, "-platform_version", "ios", "18.0", "18.5",
          "-o", partial, *members], log="partial-link.log")
     REPORT["partial_link"] = audit(partial) | {"purpose": "relocatable partial link; unresolved symbols retained",
                                                "members": [path.name for path in members]}

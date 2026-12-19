@@ -12,6 +12,7 @@
 #define MAX_L2_CLINE 6
 /* XNU counter-state layout; Apple hardware counters are not selected. */
 #define CPMU_PMC_COUNT 10
+#define CORE_NCTRS 10
 #define __ARM_ARCH__ 8
 #define __ARM_VMSA__ 8
 #define __ARM_VFP__ 4
