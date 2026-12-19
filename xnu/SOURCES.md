@@ -22,6 +22,6 @@ Artifact `ace6-xnu-11417-cpu0-objects` contains:
 - Mach-O architecture / deployment checks, SHA256 values and unresolved-symbol listings.
 - A JSON report that distinguishes successful and failed entry-object attempts.
 
-These artifacts are component compilation results. Complete XNU linking requires the rest of the kernel objects, a PLQ110 machine layer, generated entry offsets, and the kernel support archives. A loadable kernel, kernel collection, boot image, OS image and device validation are later deliverables.
+These artifacts are component compilation results. Complete XNU linking requires the missing startup-assembly input, the rest of the kernel objects, a PLQ110 machine layer and the kernel support archives. A loadable kernel, kernel collection, boot image, OS image and device validation are later deliverables. Exact verified outputs and the startup-assembly failure are recorded in [RESULTS.md](RESULTS.md).
 
 Public board reference: `IssacL04/UniXNU-sm8750-common@669bceeaadc298e085f33d393c941eaca9e2c08c`. Component catalog reference: `UniXNU/UniXNU@137740473de6ce9026484f69eb3c5d1703cf77ee`.

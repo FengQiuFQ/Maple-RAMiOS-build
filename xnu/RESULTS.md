@@ -1,0 +1,45 @@
+# CPU0 object build result — 2026-12-19
+
+- Build source: `3175af1e016d43557a613a6ef3f2266327832df6`, branch `ace6-xnu`.
+- [Actions run 50457289926](https://github.com/FengQiuFQ/Maple-RAMiOS-build/actions/runs/50457289926): success, job duration 59 seconds, 2026-12-19 06:59–07:00 UTC.
+- Host: `macos15`, image `20261215.0602.1`, ARM64, Xcode 16.4 / Apple clang 17.0.0 (`clang-1700.0.13.5`). Build SDK: iPhoneOS 18.5.
+- All five successful source objects and the partial link are Mach-O `MH_OBJECT`, CPU subtype `arm64e`, platform iOS, minimum deployment 18.0. The intended system is D74AP iOS 18.6.2 / 22G100; runtime compatibility has not been measured.
+- Downloaded artifacts were checked locally against every listed size and SHA256 and against the Mach-O / archive headers.
+
+## Actual outputs
+
+| Artifact | Bytes | SHA256 |
+|---|---:|---|
+| `ArmCpu.o` | 288488 | `b74f270fb62d622abf075b00668b03cd60ce180d639f829a0020fdf58fcb5a2a` |
+| `libArmCpu.a` | 291280 | `db8f1c98908b74314904280fced6417114b5c500183c7f089f65f80e2a7ec0e9` |
+| `ArmDTPlatform.o` | 200872 | `b44a75d469e248fe3bb62fa9848546d1add98259e0155dd6ff8aaca7142f005d` |
+| `libArmDTPlatform.a` | 202408 | `1ab2d7ed8bd346c2158a4344d747f4db59c7648b2beed30f1b10d7b40decb343` |
+| `IOPlatformExpert.o` | 466104 | `b2f6d8192db187de7f815cc4f4ed514a46f27bd63e42827011e6d64ab3334d0a` |
+| `pe_init.o` | 144456 | `23c70fc2f3af9bdfe8cd2dc06636b9b16ef1103fbe473de40e110cc88339999e` |
+| `arm_init.o` | 129832 | `af6f499f9d71e7fd0273b7a9bd5f333d6dc27ade9405bead3fb0aad96e8eab2e` |
+| `plq110-cpu0-platform.partial.o` | 308864 | `177ff81c7b0a98a3734bb0b4577a3931b19d2f8e20bda9b9bca30eeed1e7aa31` |
+
+The static archives each contain their corresponding single object. `ArmCpu.cpp` and `ArmDTPlatform.cpp` are unmodified pinned sources. ArmCpu emits three sign-conversion warnings; the log retains them. Apple source objects retain their upstream warnings under `BUILD_WERROR=0`.
+
+## Entry assembly and link state
+
+`GENASSYM` completed from the official `osfmk/arm64/genassym.c`. The subsequent real `start.s` assembly stopped at:
+
+```text
+osfmk/arm64/start.s:36:10: fatal error: 'arm64/tunables/tunables.s' file not found
+```
+
+That include is absent from the pinned official public XNU tree. No `start.o` was emitted. The error and the complete make invocation are in `start.o.log`.
+
+The five successful objects passed `ld -r`. Its output is a **relocatable partial link**, with **443 unresolved symbols** listed in `plq110-cpu0-platform.partial.o.undefined.txt`. Examples include `_LowResetVectorBase`, `_kernel_thread_start`, `_rtclock_intr`, `_ml_processor_register`, the IOKit/libkern class implementations, and the original `_configure_misc_apple_regs` / `_configure_timer_apple_regs` calls. Resolving these requires the remaining real startup, scheduler, VM, IOKit and machine-layer implementation, plus the kernel support archives. No stubs or fabricated symbol providers were added.
+
+There is no complete kernel executable, kernel collection, image packaging, hardware boot or interaction result from this build. No device, partition or slot was accessed.
+
+## Retrieve
+
+```sh
+gh run download 50457289926 --repo FengQiuFQ/Maple-RAMiOS-build \
+  --name ace6-xnu-11417-cpu0-objects --dir xnu/out/verified-50457289926
+```
+
+The artifact includes `report.json`, source pins, actual compiler commands for both components, make arguments and logs, architecture/deployment listings, unresolved-symbol reports, the CPU0 profile, source adaptations and licenses. Build inputs and the public-source workflow are described in [SOURCES.md](SOURCES.md).
