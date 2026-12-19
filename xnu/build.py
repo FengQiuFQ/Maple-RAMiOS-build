@@ -104,6 +104,10 @@ def build():
             "#  CPU_COUNTERS_BASE = [ config_cpu_counters config_pervasive_cpi config_pervasive_energy ]\n"
             "#endif /*SOC_IS_VIRTUALIZED*/",
             "#  CPU_COUNTERS_BASE = [ ]")
+    replace(machine_config, "#  VM_DEV =         [ VM_BASE dynamic_codesigning pgzalloc]",
+            "#  VM_DEV =         [ VM_BASE dynamic_codesigning pgzalloc config_ubsan_minimal ]")
+    with machine_config.open("a") as output:
+        output.write("\noptions CONFIG_UBSAN_MINIMAL # <config_ubsan_minimal>\n")
     shutil.copy2(machine_config, OUT)
     for name in ("apple-only-cpu-tunables", "public-entitlements-header",
                  "public-entitlements-v2-header", "apple-only-core-type",
@@ -138,6 +142,26 @@ def build():
     replace(pmap, "/**\n * Perform basic validation checks on the destination only",
             "#endif /* PMAP_CS_PPL_MONITOR || PMAP_CS_INCLUDE_CODE_SIGNING */\n\n"
             "/**\n * Perform basic validation checks on the destination only")
+    with pmap.open("a") as output:
+        output.write("\n#if SCHED_HYGIENE_DEBUG && (DEBUG || DEVELOPMENT)\n"
+                     "bool\npmap_pending_preemption(void)\n{\n"
+                     "\treturn _pmap_pending_preemption_real();\n}\n"
+                     "#endif /* SCHED_HYGIENE_DEBUG && (DEBUG || DEVELOPMENT) */\n")
+    cpu = XNU / "osfmk/arm64/cpu.c"
+    replace(cpu, "extern void arm64_force_wfi_clock_gate(void);",
+            "void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;\n"
+            "extern void arm64_force_wfi_clock_gate(void);")
+    replace(cpu, "\t\tmt_sleep();\n#endif /* CONFIG_CPU_COUNTERS */\n",
+            "\t\tmt_sleep();\n#endif /* CONFIG_CPU_COUNTERS */\n"
+            "\t\tif (arm64_platform_sleep_hook != NULL) {\n"
+            "\t\t\tarm64_platform_sleep_hook(TRUE);\n"
+            "\t\t\tarm_init_cpu(cpu_data_ptr, 0);\n\t\t}\n")
+    replace(cpu, "\t\t/* ARM64-specific preparation */\n#if APPLEVIRTUALPLATFORM\n"
+            "\t\tarm64_prepare_for_sleep(true, cpu_data_ptr->cpu_number, ml_vtophys(reset_vector_vaddr));",
+            "\t\tif (arm64_platform_sleep_hook != NULL) {\n"
+            "\t\t\tarm64_platform_sleep_hook(FALSE);\n\t\t}\n"
+            "\t\t/* ARM64-specific preparation */\n#if APPLEVIRTUALPLATFORM\n"
+            "\t\tarm64_prepare_for_sleep(true, cpu_data_ptr->cpu_number, ml_vtophys(reset_vector_vaddr));")
     tables = 'const char * gIOKernelConfigTables =\n    "("\n'
     replace(XNU / "iokit/KernelConfigTables.cpp", tables, tables +
             '    "   {"\n'
@@ -300,33 +324,46 @@ def build():
     link_archives += " -Wl,-force_load," + str(OUT / "libArmCpu.a")
     link_archives += " -Wl,-force_load," + str(OUT / "libArmDTPlatform.a")
     link_archives += " -Wl,-force_load," + str(pthread_archive)
-    run(["make", "-k", "all", *common, link_archives], cwd=XNU, env=env, log="full-kernel.log")
-    kernels = list(kernel_obj.glob("mach.development.plq110_cpu0"))
+    result = run(["make", "-k", "all", *common, link_archives],
+                 cwd=XNU, env=env, log="full-kernel.log", required=False)
+    REPORT["make_returncode"] = result.returncode
+    kernels = sorted(kernel_obj.glob("mach.development.plq110_cpu0*"))
     REPORT["kernel_candidates"] = []
     for path in kernels:
         data = path.read_bytes()
         if len(data) < 32 or struct.unpack_from("<I", data)[0] != 0xFEEDFACF:
             continue
-        kind = struct.unpack_from("<I", data, 12)[0]
+        _, cpu, subtype, kind = struct.unpack_from("<4I", data)
         if kind != 2:
             continue
-        commands, offset = [], 32
+        output = OUT / path.name
+        shutil.copy2(path, output)
+        assert (cpu, subtype & 0xFF) == (0x100000C, 2 if ARCH == "arm64e" else 0), path
+        commands, offset, entry = [], 32, None
         for _ in range(struct.unpack_from("<I", data, 16)[0]):
             command, size = struct.unpack_from("<II", data, offset)
             commands.append(command)
+            if command == 0x5:
+                flavor, count = struct.unpack_from("<II", data, offset + 8)
+                assert (flavor, count) == (6, 68), (path, flavor, count)
+                entry = struct.unpack_from("<Q", data, offset + 16 + 32 * 8)[0]
             offset += size
         assert 0x80000034 not in commands, "standalone XNU does not process LC_DYLD_CHAINED_FIXUPS"
         assert 0xE not in commands, "standalone kernel must not depend on LC_LOAD_DYLINKER"
-        output = OUT / path.name
-        shutil.copy2(path, output)
+        assert entry, "standalone kernel must have an ARM64 thread entry"
+        undefined = run(["xcrun", "nm", "-u", output], log=output.name + ".undefined.txt").stdout
+        assert not undefined.strip(), (path, undefined)
         REPORT["kernel_candidates"].append({"name": output.name, "kind": "MH_EXECUTE",
+            "architecture": ARCH, "entry": hex(entry), "undefined_symbols": 0,
             "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
             "load_commands": commands, "standalone_fixup_audit": "no chained fixups or dyld loader"})
         run(["xcrun", "otool", "-l", output], log=output.name + ".load-commands.txt")
-        run(["xcrun", "nm", "-u", output], log=output.name + ".undefined.txt")
-    assert REPORT["kernel_candidates"], "make all produced no MH_EXECUTE mach.development.plq110_cpu0"
+    assert REPORT["kernel_candidates"], "make all produced no MH_EXECUTE mach.development.plq110_cpu0*"
     REPORT["full_kernel"] = "linked by official make all target"
     REPORT["status"] = "complete CPU0 XNU executable linked; hardware not tested"
+    if result.returncode:
+        REPORT["status"] += "; make all post-link steps failed"
+        raise subprocess.CalledProcessError(result.returncode, result.args)
 
 
 try:

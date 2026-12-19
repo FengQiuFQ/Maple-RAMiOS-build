@@ -1,5 +1,7 @@
 # CPU0 full-build result — 2026-12-19
 
+Run `50474691113`, source `05a1ae6a68de37c3fde2a72262914aa9ceae14d0`, completed at 10:14 UTC. All XNU sources and the real pthread-536 archive compiled. The official final link reached `mach.development.plq110_cpu0.unstripped.noctf` and stopped with seven missing symbols: the five UBSan minimal signed-overflow handlers, `arm64_platform_sleep_hook`, and `pmap_pending_preemption`. The pthread archive is 58,592 bytes, SHA256 `e46f740703b505db1950524caf524bfb3835da73312acfcd444f198de067bcb0`. No complete executable was emitted. The next revision selects XNU's published minimal runtime and connects the normal machine interfaces.
+
 Run `50473905887`, source `24162458218837a8c6434cef80b6f68bac817904`, completed at 10:06 UTC. All six arm64 objects and their relocatable platform link compiled with the source-level console markers. Generated `assym.s` records `PGBYTES=4096`, `BOOTSTRAP_TABLE_BYTES=65536`, and video base/rowbytes/height offsets `40/56/72`. The whole compile reported five errors, all in public `pmap.c`: a missing panic-diagnostic helper, the missing forward declaration of a later static function, and two private CS helpers parsed outside their caller conditions. No complete executable was linked. The next revision addresses those exact compile boundaries and builds the real pthread-536 provider.
 
 Run `50472647952`, source `7a4f9544aa8ac3dacd5dac8ebcb98232c510bc01`, completed both independent architectures on 2026-12-19 at 09:52 UTC. Neither produced a complete kernel executable.
