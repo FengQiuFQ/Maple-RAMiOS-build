@@ -1,0 +1,33 @@
+name: Public APFS Seed VM Tools
+on:
+  workflow_dispatch:
+  push:
+    branches: [ace6-xnu]
+    paths: ['seedvm/**', '.github/workflows/seedvm.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y gcc-13 g++-13 make bc bison flex libelf-dev libssl-dev cpio xz-utils
+      - run: bash -x seedvm/build.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: seedvm-guest
+          path: seedvm/out/
+  windows-portable:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y p7zip-full
+      - run: bash seedvm/pack-qemu.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: seedvm-qemu-windows
+          path: seedvm/qemu-windows-portable.zip

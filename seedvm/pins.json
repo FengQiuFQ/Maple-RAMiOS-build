@@ -1,0 +1,28 @@
+{
+  "linux": {
+    "version": "6.12.17",
+    "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.17.tar.xz",
+    "sha256": "5c205cd34f80974e4973e321cb008f5f6895a8aa8c2577f06a9448cd77de63b3"
+  },
+  "busybox": {
+    "version": "1.37.0",
+    "url": "https://busybox.net/downloads/busybox-1.37.0.tar.bz2",
+    "sha256": "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4"
+  },
+  "apfsprogs": {
+    "commit": "b9c4cb404f88ffab6c4f260bbab29a8fb4784907",
+    "url": "https://codeload.github.com/linux-apfs/apfsprogs/tar.gz/b9c4cb404f88ffab6c4f260bbab29a8fb4784907",
+    "sha256": "d2acd91f47c568a8fa6e5173f4232f8b4e666b686ca1425f61b7cd23a6cb83f6"
+  },
+  "linux-apfs-rw": {
+    "commit": "ddaa3d88d19bb5b15c5ba4e5f1d865109db7d8f6",
+    "url": "https://codeload.github.com/linux-apfs/linux-apfs-rw/tar.gz/ddaa3d88d19bb5b15c5ba4e5f1d865109db7d8f6",
+    "sha256": "cae71fa35de60fcc9f09e63c305053713634e96199d213b41513c94524fc9fa6"
+  },
+  "qemu-windows": {
+    "release": "20261218",
+    "url": "https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20261218.exe",
+    "bytes": 199224856,
+    "sha512": "ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8"
+  }
+}

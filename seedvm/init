@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+trap 'status=$?; echo "SEEDVM_FAILED status=$status"; sync; reboot -f' 0
+base=/sys/firmware/qemu_fw_cfg/by_name/opt/seedvm
+cat "$base/job.env/raw" > /tmp/job.env
+. /tmp/job.env
+cat "$base/template.tar/raw" > /tmp/template.tar
+cat "$base/files.sha256/raw" > /tmp/files.sha256
+printf '%s  /tmp/template.tar\n' "$TEMPLATE_SHA256" | sha256sum -c -
+test "$(blockdev --getsize64 /dev/vda)" = "$LOGICAL_BYTES"
+insmod /lib/modules/apfs.ko
+echo SEEDVM_FORMAT
+mkapfs -s -L Data -U "$CONTAINER_UUID" -u "$VOLUME_UUID" /dev/vda
+mount -t apfs -o readwrite /dev/vda /mnt/data
+tar xpf /tmp/template.tar -C /mnt/data
+sync
+(cd /mnt/data && sha256sum -c /tmp/files.sha256)
+umount /mnt/data
+echo SEEDVM_CHECK
+apfsck -cuw /dev/vda
+sync
+printf 'SEEDVM_DONE uuid=%s template=%s\n' "$VOLUME_UUID" "$TEMPLATE_SHA256"
+trap - 0
+reboot -f
