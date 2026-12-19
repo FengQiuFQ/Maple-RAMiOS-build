@@ -287,6 +287,10 @@ def board_bsd_objects(xnu, kernel):
     replace(variant, "\tbsd_bufferinit();\n", "\tbsd_bufferinit();\n\tplq110_bsd_start();\n")
     board_bsd_object(kernel, source, variant, "plq110_bsd_start")
 
+    board_launch_exec(xnu, kernel)
+
+
+def board_launch_exec(xnu, kernel, *, events=False):
     # Only the full volume target links this variant. Normal root authentication
     # has already run in bsd_init; use the initial process's existing scratch page.
     source = xnu / "bsd/kern/kern_exec.c"
@@ -301,7 +305,26 @@ def board_bsd_objects(xnu, kernel):
             "\t\tpanic(\"init scratch allocation: %d\", kr);\n\t}\n"
             "\terror = ace6_mount_startup_volumes(p, scratch_addr, map_page_size);\n"
             "\tif (error) {\n\t\tpanic(\"startup volume mount: %d\", error);\n\t}\n")
+    if events:
+        replace(variant, "\treturn execve(p, &init_exec_args, retval);",
+                "\terror = execve(p, &init_exec_args, retval);\n"
+                '\tprintf("ACE6 PID1: exec path=%s rc=%d\\n", path, error);\n'
+                "\treturn error;")
     board_bsd_object(kernel, source, variant, "ace6_mount_startup_volumes")
+
+
+def board_launch_events(xnu, kernel):
+    """Record only the initial program and its shared-cache mapping result."""
+    board_launch_exec(xnu, kernel, events=True)
+    source = xnu / "bsd/vm/vm_unix.c"
+    variant = BUILD / source.name
+    shutil.copyfile(source, variant)
+    end = "\tkr = _shared_region_map_and_slide(p, files_count, shared_files, mappings_count, mappings);\ndone:\n"
+    replace(variant, end, end +
+            "\tif (proc_isinitproc(p)) {\n"
+            '\t\tprintf("ACE6 PID1: cache-map files=%u mappings=%u rc=%d\\n", '
+            "files_count, mappings_count, (int)kr);\n\t}\n")
+    board_bsd_object(kernel, source, variant, "proc_isinitproc")
 
 
 def build_ufs(kernel, native):
@@ -506,7 +529,8 @@ def build():
 
     kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_CPU0")
     component_args = {}
-    for component in ("iokit", "osfmk", "pexpert"):
+    launch_only = sys.argv[1:] == ["launch-events"]
+    for component in (("bsd",) if launch_only else ("iokit", "osfmk", "pexpert")):
         target = kernel_obj / component
         directory = target / CONFIG
         directory.mkdir(parents=True, exist_ok=True)
@@ -520,6 +544,13 @@ def build():
             "CURRENT_MACHINE_CONFIG=PLQ110_CPU0", "SOURCE=" + str(XNU / component) + "/",
             "TARGET=" + str(target) + "/", "OBJPATH=" + str(kernel_obj),
             "RELATIVE_SOURCE_PATH=" + component + "/"]
+
+    if launch_only:
+        run(["make", "kern_exec.o", "vm_unix.o", *component_args["bsd"]],
+            cwd=kernel_obj / "bsd" / CONFIG, env=env, log="launch-objects.log")
+        board_launch_events(XNU, kernel_obj)
+        REPORT["status"] = "BSD launch objects only; no kernel link"
+        return
 
     directory = kernel_obj / "iokit" / CONFIG
     run(["make", "IOPlatformExpert.cpo", *component_args["iokit"]], cwd=directory,

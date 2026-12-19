@@ -1,0 +1,32 @@
+name: Ace 6 PID 1 launch events
+on:
+  workflow_dispatch:
+  push:
+    branches: [ace6-launch-events]
+    paths: ['xnu/**', '.github/workflows/launch-events.yml']
+permissions:
+  contents: read
+jobs:
+  objects:
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64e]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      XNU_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile only the exec and shared-cache BSD translation units
+        run: python3 xnu/build.py launch-events
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ace6-launch-events-${{ matrix.arch }}
+          path: xnu/out/
+          if-no-files-found: error
+          retention-days: 7
