@@ -28,8 +28,11 @@ COMMANDS = []
 def run(command):
     command = list(map(str, command))
     print("+ " + shlex.join(command), flush=True)
-    result = subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE,
+    result = subprocess.run(command, text=True, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
+    if result.returncode:
+        print(result.stdout, flush=True)
+        result.check_returncode()
     COMMANDS.append({"argv": command, "output": result.stdout})
     return result.stdout
 
@@ -70,7 +73,7 @@ def main():
              "-march=armv8.3-a", "-mkernel", "-DKERNEL_USE", "-O2", "-g",
              "-ffreestanding", "-fno-builtin", "-fno-common", "-fno-stack-protector",
              "-fno-strict-aliasing", "-momit-leaf-frame-pointer", "-fno-lto",
-             "-I", profile / "lib/profile", "-I", profile / "include"]
+             "-I", profile / "lib/profile", "-I", profile / "include", "-isystem", Path(sdk) / "usr/include"]
     inputs = [(profile / "lib/profile" / (name + ".c"), name + ".o") for name in NAMES]
     inputs += [(SOURCE / "probe/lib/builtins/aarch64/chkstk_darwin.S", "chkstk_darwin.o")]
     objects, records = [], {}
