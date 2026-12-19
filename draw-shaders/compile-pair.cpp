@@ -191,21 +191,40 @@ int main(int argc, char **argv)
 
     const auto &vs = shaders[0].reflection;
     const auto &fs = shaders[1].reflection;
+    NmAirVsFsLinkage link{};
+    CHECK(nm_air_link_vs_fs(&vs, &fs, &link) == NM_AIR_OK);
+    CHECK(linkage(out + "/linkage.json", link));
+    CHECK(save(out + "/linkage.bin", &link, sizeof(link)));
+    std::printf("FS evidence: total_in=%u sysval_in=%u varying_in=%u input_count=%u hw_sysval_regs=%u mrt0=%u\n",
+        fs.total_in, fs.sysval_in, fs.varying_in, fs.input_count, fs.fs_sysval_regs_count, fs.fs_mrt_regid[0]);
+    for (uint32_t i = 0; i < fs.output_count; ++i) std::printf(
+        "FS output[%u]: location=%u regid=%u compmask=%u half=%u aliased_components=%u\n",
+        i, fs.outputs[i].location, fs.outputs[i].regid, fs.outputs[i].compmask,
+        fs.outputs[i].half, fs.outputs[i].aliased_components);
+    std::printf("Link evidence: out=%u stride=%u pos_loc=%u num_nonpos_var=%u\n",
+        link.vs_out_count, link.stride_in_vpc, link.pos_loc, link.num_nonpos_var);
+    std::fflush(stdout);
     CHECK(vs.attr_in == 0 && vs.vs_vertex_id_regid != NM_AIR_INVALID_REGID);
     CHECK(vs.vs_instance_id_regid == NM_AIR_INVALID_REGID && vs.vs_driver_param_dwords <= 4);
     CHECK(vs.vs_pos_regid != NM_AIR_INVALID_REGID && vs.vs_clip_mask == 0);
-    CHECK(fs.total_in == 0 && fs.sysval_in == 0 && fs.varying_in == 0 && fs.input_count == 0);
+    CHECK(fs.total_in == 0 && fs.varying_in == 0);
+    // Mesa creates IJ_PERSP_PIXEL metadata before DCE; unused entries retain
+    // sysval_in but have INVALID_REG. Only active hardware inputs need setup.
+    for (uint32_t i = 0; i < fs.input_count; ++i)
+        CHECK(fs.inputs[i].sysval && fs.inputs[i].regid == NM_AIR_INVALID_REGID && !fs.inputs[i].bary);
     CHECK(fs.fs_sysval_regs_count == 0 && fs.fs_fragcoord_compmask == 0);
     CHECK(fs.fs_mrt_written_mask == 1 && fs.fs_mrt_half_mask == 0);
+    CHECK(fs.output_count == 1 && fs.outputs[0].location == 0 && fs.outputs[0].compmask == 0xf);
+    // This specific constant-color pair emits four alias.rt.b32 exports, not
+    // a GPR. Preserve that fact for the Gen8 OUTPUT_CONST_CNTL/MASK consumer.
+    const auto &color = fs.outputs[0];
+    CHECK(color.aliased_components == color.compmask && !color.half);
+    CHECK(color.regid == NM_AIR_INVALID_REGID && fs.fs_mrt_regid[0] == color.regid);
     CHECK((fs.flags & (NM_AIR_REFL_WRITES_DEPTH | NM_AIR_REFL_WRITES_SMASK |
         NM_AIR_REFL_USES_DISCARD | NM_AIR_REFL_DUAL_SRC_BLEND)) == 0);
 
-    NmAirVsFsLinkage link{};
-    CHECK(nm_air_link_vs_fs(&vs, &fs, &link) == NM_AIR_OK);
     CHECK(link.vs_out_count == 1 && link.stride_in_vpc == 4 && link.pos_loc == 0);
     CHECK(link.num_nonpos_var == 0 && link.clip_mask == 0);
-    CHECK(linkage(out + "/linkage.json", link));
-    CHECK(save(out + "/linkage.bin", &link, sizeof(link)));
     std::ofstream pair(out + "/pair.json");
     pair << "{\n  \"gpu_chip_id\": " << NM_AIR_CHIP_ADRENO_830 << ",\n  \"air_cabi_version\": " << NM_AIR_CABI_VERSION
          << ",\n  \"cache_format_version\": " << NM_AIR_CACHE_FORMAT_VERSION
@@ -215,6 +234,7 @@ int main(int argc, char **argv)
          << ",\n  \"vs_function\": \"" << functions[0] << "\",\n  \"fs_function\": \"" << functions[1]
          << "\",\n  \"vs_cache_key\": \"" << keys[0].hex << "\",\n  \"fs_cache_key\": \"" << keys[1].hex
          << "\",\n  \"linkage_cabi_bytes\": " << sizeof(link)
+         << ",\n  \"mrt0_alias_mask\": " << +color.aliased_components
          << ",\n  \"rgba8\": [34,102,170,255],\n  \"bgra8_le_word\": " << UINT32_C(0xff2266aa) << ",\n"
          << "  \"device_execution\": \"not-run\"\n}\n";
     CHECK(static_cast<bool>(pair));

@@ -91,7 +91,8 @@ def main():
         "external_ir3_disasm": "passed", "device_execution": "not-run", "image_packaging": "not-run",
     }
     (out / "build.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    hashes = {p.relative_to(out).as_posix(): sha256(p) for p in sorted(out.rglob("*")) if p.is_file()}
+    hashes = {p.relative_to(out).as_posix(): sha256(p) for p in sorted(out.rglob("*"))
+              if p.is_file() and p != out / "compile-pair" and "compile-pair.dSYM" not in p.parts}
     (out / "sha256.json").write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8")
     print("PASS: real MSL -> AIR -> NIR -> A830 IR3 + native VS/FS linkage; GPU not run")
 
