@@ -14,6 +14,8 @@
 #define DARWIN_INPUT_COUNT 2
 #define DARWIN_INPUT_RECORD_SIZE 32
 #include "Darwin.inc"
+STATIC VOID CopyRamdisk (VOID *, CONST VOID *, UINTN, BOOLEAN) __attribute__((unused));
+#include "PackedRamdisk.h"
 
 #define ACE6_KERNEL_BASE 0x900000000ULL
 #define ACE6_KERNEL_END  0xA80000000ULL
@@ -38,6 +40,11 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   UINTN Bytes = U32 (Box + 8), TreeBytes = U32 (Tree + 8);
   UINTN TrustBytes = U32 (Box + 24);
   UINTN FirmwareBytes = U32 (Box + 36), FirmwareAt = 0;
+  BOOLEAN HasData = CompareMem (Box, "AC6XNU05", 8) == 0;
+  UINTN DataBytes = HasData ? U32 (Box + 60) : 0;
+  UINTN InputBytes = Bytes + TrustBytes + FirmwareBytes + DataBytes;
+  UINTN DataExpanded = 0;
+  BOOLEAN DataPacked = FALSE;
   UINTN FirmwareOffsets[4], FirmwareLengths[4];
   STATIC CONST CHAR8 FirmwareNames[4][32] = {"Ace6Gmu", "Ace6Sqe", "Ace6Aqe", "Ace6Zap"};
   UINTN Offset = 0, Ramdisk = MAX_UINTN, Trust = MAX_UINTN, Addon = MAX_UINTN, Policy = MAX_UINTN;
@@ -54,10 +61,10 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   LAYOUT Layout;
   UINT64 Address, Entry;
 
-  if (CompareMem (Box, "AC6XNU04", 8) || CompareMem (Tree, "AC6TREE1", 8) ||
+  if ((!HasData && CompareMem (Box, "AC6XNU04", 8)) || CompareMem (Tree, "AC6TREE1", 8) ||
       TreeBytes > 16384 - 16 || (UINTN)Source < 0xA8000000ULL || (UINTN)Source >= 0xB8000000ULL ||
-      Bytes + TrustBytes + FirmwareBytes > 0xB8000000ULL - (UINTN)Source) return EFI_BAD_BUFFER_SIZE;
-  if (CalculateCrc32 (Source, Bytes) != U32 (Box + 12) ||
+      InputBytes > 0xB8000000ULL - (UINTN)Source) return EFI_BAD_BUFFER_SIZE;
+  if (CalculateCrc32 (Source, HasData ? InputBytes : Bytes) != U32 (Box + 12) ||
       CalculateCrc32 (Source + Bytes, TrustBytes) != U32 (Box + 28) ||
       CalculateCrc32 (Source + Bytes + TrustBytes, FirmwareBytes) != U32 (Box + 40) ||
       CalculateCrc32 (Tree + 16, TreeBytes) != U32 (Tree + 12)) return EFI_CRC_ERROR;
@@ -70,6 +77,12 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
       !IsZeroBuffer (Tree + 16 + Trust, 16) || !ValidTrustCaches (Source + Bytes, TrustBytes))
     return EFI_COMPROMISED_DATA;
   Stage ("TrustCache", EFI_SUCCESS);
+  if (HasData) {
+    if (!DataBytes || !Packed || Ramdisk == MAX_UINTN || !IsZeroBuffer (Tree + 16 + Ramdisk, 16) ||
+        !RamdiskLayout (Source + Bytes + TrustBytes + FirmwareBytes, DataBytes, &DataExpanded, &DataPacked) ||
+        !DataPacked) return EFI_COMPROMISED_DATA;
+    Stage ("PackedRAMDisk", EFI_SUCCESS);
+  }
   for (UINTN I = 0; I < 4; ++I) {
     UINTN At = U32 (Box + 44 + I * 4);
     if (At < 36 || At > TreeBytes - 16 || (At & 3) ||
@@ -90,7 +103,8 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   Address = ACE6_KERNEL_BASE + (Kernel.Base & (SIZE_32MB - 1));
   Entry = Address + (Kernel.Entry - Kernel.Base);
   // RELEASE XNU maps the original TrustCache as EXTRADATA below segLOWEST.
-  PlaceImage (Address, &Kernel, TreeBytes, 0, 0, FirmwareBytes, 0, &Layout);
+  PlaceImage (Address, &Kernel, TreeBytes, ALIGN_VALUE (DataBytes, EFI_PAGE_SIZE), 0, FirmwareBytes, 0, &Layout);
+  if (HasData && Layout.Used > ACE6_KERNEL_END - Address) return EFI_BAD_BUFFER_SIZE;
   Layout.TrustCache = Address - ALIGN_VALUE (TrustBytes, SIZE_16KB);
   ZeroMem ((VOID *)(UINTN)Layout.TrustCache, Address + Layout.Used - Layout.TrustCache);
   for (UINTN I = 0; I < Kernel.Count; ++I) {
@@ -112,6 +126,11 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   CopyMem ((VOID *)(UINTN)Layout.TrustCache, Source + Bytes, TrustBytes);
   WriteUnaligned64 ((UINT64 *)(UINTN)(Layout.Tree + Trust), Layout.TrustCache);
   WriteUnaligned64 ((UINT64 *)(UINTN)(Layout.Tree + Trust + 8), TrustBytes);
+  if (HasData) {
+    CopyMem ((VOID *)(UINTN)Layout.Ramdisk, Source + Bytes + TrustBytes + FirmwareBytes, DataBytes);
+    WriteUnaligned64 ((UINT64 *)(UINTN)(Layout.Tree + Ramdisk), Layout.Ramdisk);
+    WriteUnaligned64 ((UINT64 *)(UINTN)(Layout.Tree + Ramdisk + 8), DataBytes);
+  }
   CopyMem ((VOID *)(UINTN)Layout.Addon, Source + Bytes + TrustBytes, FirmwareBytes);
   FirmwareAt = 0;
   for (UINTN I = 0; I < 4; ++I) {
