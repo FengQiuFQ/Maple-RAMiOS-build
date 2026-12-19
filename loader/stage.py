@@ -19,7 +19,7 @@ for name in ('Dwc3Core.c', 'Dwc3Endpoint.c', 'UsbfnDwc3Dxe.c', 'UsbfnDwc3Dxe.h')
 shutil.copyfile(ref / 'usb/dwc3/Dwc3.h', usb / 'Include/Device/Dwc3.h')
 shutil.copyfile(ref / 'usb/dwc3/PlatformUsbfnLib.h', usb / 'Include/Library/PlatformUsbfnLib.h')
 shutil.copyfile(root / 'ace6.dec', usb / 'ace6.dec')
-shutil.copyfile(root / 'UsbfnDwc3Dxe.inf', usb / 'Usbfn/UsbfnDwc3Dxe.inf')
+shutil.copyfile(root / 'templates/UsbfnDwc3Dxe.inf', usb / 'Usbfn/UsbfnDwc3Dxe.inf')
 for name in ('UsbRam.c', 'MemorySummary.inc'):
     shutil.copyfile(root / name, usb / 'UsbRam' / name)
 shutil.copyfile(root / 'UsbRamContract.h', usb / 'Include/UsbRamContract.h')
