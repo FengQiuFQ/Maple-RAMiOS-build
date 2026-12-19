@@ -97,8 +97,11 @@ def build():
     machine_config = XNU / "config/MASTER.arm64.plq110_cpu0"
     machine_config.write_text("# ARM_EXTRAS_BASE = [ nos_arm_asm ]\n" + (XNU / "config/MASTER.arm64").read_text())
     shutil.copy2(machine_config, OUT)
-    tunables = DEPS / "UniXNU/patches/xnu/apple-only-cpu-tunables.patch"
-    run(["git", "apply", tunables], cwd=XNU, log="apple-only-cpu-tunables.log")
+    for name in ("apple-only-cpu-tunables", "public-entitlements-header",
+                 "public-entitlements-v2-header", "apple-only-core-type",
+                 "non-apple-cache-monitor", "source-machine-layer"):
+        patch = DEPS / "UniXNUNuwa/patches/xnu-11417" / (name + ".patch")
+        run(["git", "apply", patch], cwd=XNU, log=name + ".log")
 
     platform = DEPS / "libplatform"
     shutil.copytree(platform / "include", SDK / "usr/local/include", dirs_exist_ok=True)
@@ -121,7 +124,9 @@ def build():
             'AVAILABILITY_PL="${SDKROOT}/${DRIVERKITROOT}/usr/local/libexec/availability.pl"',
             'AVAILABILITY_PL="${XNU_AVAILABILITY_PL}"')
     run(["git", "diff", "--", "pexpert", "osfmk/arm64/proc_reg.h", "osfmk/arm64/start.s",
-         "bsd/sys/make_symbol_aliasing.sh"], cwd=XNU, log="xnu-source.diff.txt")
+         "bsd/sys/make_symbol_aliasing.sh", "EXTERNAL_HEADERS/CoreEntitlements",
+         "bsd/net/necp_client.c", "bsd/kern/kern_exec.c", "osfmk", "config/MASTER"],
+        cwd=XNU, log="xnu-source.diff.txt")
     iphone_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).stdout.strip()
     env = os.environ | {"XNU_AVAILABILITY_PL": str(SDK / "usr/local/libexec/availability.pl")}
     common = ["SDKROOT=iphoneos", "SDKVERSION=18.0", "ARCH_CONFIGS=ARM64",
