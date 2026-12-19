@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -184,10 +185,21 @@ def build_ios(native, mesa_src, dest):
         shutil.copytree(native / source, ios / "include" / name)
     target_log = ""
     for path in [air_objects[0], pm4_objects[-1]]:
+        data = path.read_bytes()
+        magic, cpu, subtype, _, commands, _, _, _ = struct.unpack_from("<8I", data)
+        assert magic == 0xfeedfacf and cpu == 0x100000c and subtype & 0xffffff == 2
+        position, target = 32, False
+        for _ in range(commands):
+            command, length = struct.unpack_from("<2I", data, position)
+            if command == 0x32:
+                platform, minimum = struct.unpack_from("<2I", data, position + 8)
+                assert platform == 2 and minimum == 0x120600
+                target = True
+            position += length
+        assert target
         target_log += output(["otool", "-hv", path]) + "\n"
         target_log += output(["otool", "-l", path]) + "\n"
     (dest / "logs/ios-target.txt").write_text(target_log)
-    assert "ARM64E" in target_log and "minos 18.6" in target_log
 
 
 def build(root, native):
