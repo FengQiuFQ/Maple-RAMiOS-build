@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build real arm64e CPU/platform objects from pinned public sources on macOS."""
+"""Build the CPU0 XNU target from pinned public sources on macOS."""
 import hashlib
 import json
 import os
@@ -106,9 +106,21 @@ def build():
     shutil.copy2(machine_config, OUT)
     for name in ("apple-only-cpu-tunables", "public-entitlements-header",
                  "public-entitlements-v2-header", "apple-only-core-type",
-                 "non-apple-cache-monitor", "source-machine-layer"):
+                 "non-apple-cache-monitor", "source-machine-layer",
+                 "native-4k-bootstrap-capacity", "zzx-pmap-sync-64bit-pa",
+                 "native-at-par-sync"):
         patch = DEPS / "UniXNUNuwa/patches/xnu-11417" / (name + ".patch")
         run(["git", "apply", patch], cwd=XNU, log=name + ".log")
+    run(["git", "apply", ROOT / "early-console.patch"], cwd=XNU, log="early-console.log")
+    shutil.copy2(ROOT / "early-console.patch", OUT)
+    # Compile Apple DMA bootstrap only when the selected board declares that hardware.
+    pmap = XNU / "osfmk/arm/pmap/pmap.c"
+    replace(pmap, "#include <arm64/ppl/sart.h>\n#include <arm64/ppl/uat.h>",
+            "#if XNU_MONITOR_ANS2_SART\n#include <arm64/ppl/sart.h>\n#endif\n"
+            "#if XNU_MONITOR_UAT_PPL\n#include <arm64/ppl/uat.h>\n#endif")
+    for name, hardware in (("sart", "XNU_MONITOR_ANS2_SART"), ("uat", "XNU_MONITOR_UAT_PPL")):
+        replace(pmap, "\t" + name + "_bootstrap();",
+                "#if " + hardware + "\n\t" + name + "_bootstrap();\n#endif")
     tables = 'const char * gIOKernelConfigTables =\n    "("\n'
     replace(XNU / "iokit/KernelConfigTables.cpp", tables, tables +
             '    "   {"\n'
@@ -243,6 +255,7 @@ def build():
         run(["make", name, *component_args[component]], cwd=directory, env=env, log=name + ".log")
         shutil.copy2(directory / name, OUT / name)
         REPORT["objects"][name] = audit(OUT / name)
+    shutil.copy2(kernel_obj / "osfmk/DEVELOPMENT/assym.s", OUT)
 
     members = [OUT / name for name in REPORT["objects"]]
     partial = OUT / "plq110-cpu0-platform.partial.o"
@@ -255,7 +268,7 @@ def build():
     link_archives = "LD_KERNEL_ARCHIVES=-L" + str(firehose.parent) + " -lfirehose_kernel"
     link_archives += " -Wl,-force_load," + str(OUT / "libArmCpu.a")
     link_archives += " -Wl,-force_load," + str(OUT / "libArmDTPlatform.a")
-    run(["make", "all", *common, link_archives], cwd=XNU, env=env, log="full-kernel.log")
+    run(["make", "-k", "all", *common, link_archives], cwd=XNU, env=env, log="full-kernel.log")
     kernels = list(kernel_obj.glob("mach.development.plq110_cpu0"))
     REPORT["kernel_candidates"] = []
     for path in kernels:
@@ -265,10 +278,20 @@ def build():
         kind = struct.unpack_from("<I", data, 12)[0]
         if kind != 2:
             continue
+        commands, offset = [], 32
+        for _ in range(struct.unpack_from("<I", data, 16)[0]):
+            command, size = struct.unpack_from("<II", data, offset)
+            commands.append(command)
+            offset += size
+        assert 0x80000034 not in commands, "standalone XNU does not process LC_DYLD_CHAINED_FIXUPS"
+        assert 0xE not in commands, "standalone kernel must not depend on LC_LOAD_DYLINKER"
         output = OUT / path.name
         shutil.copy2(path, output)
         REPORT["kernel_candidates"].append({"name": output.name, "kind": "MH_EXECUTE",
-            "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+            "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+            "load_commands": commands, "standalone_fixup_audit": "no chained fixups or dyld loader"})
+        run(["xcrun", "otool", "-l", output], log=output.name + ".load-commands.txt")
+        run(["xcrun", "nm", "-u", output], log=output.name + ".undefined.txt")
     assert REPORT["kernel_candidates"], "make all produced no MH_EXECUTE mach.development.plq110_cpu0"
     REPORT["full_kernel"] = "linked by official make all target"
     REPORT["status"] = "complete CPU0 XNU executable linked; hardware not tested"

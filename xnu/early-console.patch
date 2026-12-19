@@ -1,0 +1,177 @@
+--- a/osfmk/arm64/genassym.c
++++ b/osfmk/arm64/genassym.c
+@@ -351,6 +351,9 @@
+ 	DECLARE("BA_MEM_SIZE", offsetof(struct boot_args, memSize));
+ 	DECLARE("BA_TOP_OF_KERNEL_DATA", offsetof(struct boot_args, topOfKernelData));
+ 	DECLARE("BA_BOOT_FLAGS", offsetof(struct boot_args, bootFlags));
++	DECLARE("BA_VIDEO_BASE", offsetof(struct boot_args, Video.v_baseAddr));
++	DECLARE("BA_VIDEO_ROWBYTES", offsetof(struct boot_args, Video.v_rowBytes));
++	DECLARE("BA_VIDEO_HEIGHT", offsetof(struct boot_args, Video.v_height));
+ 
+ 	DECLARE("SR_RESTORE_TCR_EL1", offsetof(struct sysreg_restore, tcr_el1));
+ 
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -458,6 +458,34 @@
+ 2:
+ .endmacro
+ 
++#if defined(PLQ110_CPU0)
++/* CPU0, MMU off: only boot_args.Video and its pixels are accessed.
++ * x0, x20-x30 and the stack are preserved. Offsets come from genassym.c.
++ * The three 64x48 markers start 224 rows above the bottom of the GOP mode.
++ */
++.macro PLQ110_FB_MARK
++	ldr		x9, [$0, BA_VIDEO_BASE]
++	ldr		x10, [$0, BA_VIDEO_ROWBYTES]
++	ldr		x11, [$0, BA_VIDEO_HEIGHT]
++	sub		x11, x11, #224
++	madd	x9, x11, x10, x9
++	add		x9, x9, #((32 + 96 * $1) * 4)
++	MOV64	x15, $2
++	mov		x11, #48
++1:
++	mov		x12, #64
++	mov		x13, x9
++2:
++	str		w15, [x13], #4
++	subs	x12, x12, #1
++	b.ne	2b
++	add		x9, x9, x10
++	subs	x11, x11, #1
++	b.ne	1b
++	dsb		sy
++.endmacro
++#endif /* defined(PLQ110_CPU0) */
++
+ /*
+  * _start_first_cpu
+  * Cold boot init routine.  Called from __start
+@@ -466,6 +494,10 @@
+ 	.align 2
+ 	.globl EXT(start_first_cpu)
+ LEXT(start_first_cpu)
++
++#if defined(PLQ110_CPU0)
++	PLQ110_FB_MARK x0, 0, 0xff0066ff
++#endif
+ 
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr
+@@ -744,6 +776,12 @@
+ #if HAS_APPLE_PAC
+ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
+ #endif /* HAS_APPLE_PAC */
++
++#if defined(PLQ110_CPU0)
++	cbnz	x21, Lplq110_mmu_mark_done
++	PLQ110_FB_MARK x20, 1, 0xffff00ff
++Lplq110_mmu_mark_done:
++#endif
+ 
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -101,6 +101,9 @@
+ #include <machine/machine_cpu.h>
+ 
+ #include <pexpert/pexpert.h>
++#if defined(__arm64__)
++#include <pexpert/arm64/board_config.h>
++#endif
+ #include <sys/kdebug.h>
+ 
+ #include "iso_font.c"
+@@ -2748,6 +2751,27 @@
+ static vm_size_t    lastVideoMapSize = 0;
+ static boolean_t    lastVideoMapKmap = FALSE;
+ 
++#if defined(PLQ110_CPU0)
++/* Use only initialize_screen's existing native mapping, including its offset.
++ * Redraw the entry, pre-MMU and native-map receipts after screen acquisition.
++ */
++static void
++plq110_native_fb_mark(void)
++{
++	static const uint32_t colours[] = { 0xff0066ff, 0xffff00ff, 0xff00ff00 };
++	for (unsigned int stage = 0; stage < 3; stage++) {
++		for (unsigned int y = 0; y < 48; y++) {
++			volatile uint32_t *row = (volatile uint32_t *)(vinfo.v_baseaddr +
++			    (vinfo.v_height - 224 + y) * vinfo.v_rowbytes + (32 + 96 * stage) * 4);
++			for (unsigned int x = 0; x < 64; x++) {
++				row[x] = colours[stage];
++			}
++		}
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++#endif /* defined(PLQ110_CPU0) */
++
+ static void
+ gc_pause( boolean_t pause, boolean_t graphics_now )
+ {
+@@ -3048,6 +3072,11 @@
+ 	}
+ #endif
+ 	}
++#if defined(PLQ110_CPU0)
++	if ((newVideoVirt || gc_enabled) && vinfo.v_baseaddr && vinfo.v_depth == 32) {
++		plq110_native_fb_mark();
++	}
++#endif
+ }
+ 
+ void vcattach(void); /* XXX gcc 4 warning cleanup */
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -541,11 +541,16 @@
+ 	 */
+ 	check_for_panic_log();
+ 
++#if defined(PLQ110_CPU0)
++	PE_initialize_console(&PE_state.video, kPETextMode);
++	PE_initialize_console(NULL, kPEAcquireScreen);
++#else
+ 	if (PE_state.video.v_display) {
+ 		PE_initialize_console(&PE_state.video, kPEGraphicsMode);
+ 	} else {
+ 		PE_initialize_console(&PE_state.video, kPETextMode);
+ 	}
++#endif
+ }
+ 
+ int
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -8,6 +8,7 @@
+ #include <stdarg.h>
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
++#include <pexpert/arm64/board_config.h>
+ #include <kern/debug.h>
+ #include <kern/simple_lock.h>
+ #include <os/log_private.h>
+@@ -58,6 +59,10 @@
+ static void
+ PE_init_kprintf(void)
+ {
++#if defined(PLQ110_CPU0)
++	PE_kputc = console_write_unbuffered;
++	return;
++#endif
+ 	if (serial_init()) {
+ 		PE_kputc = serial_putc_crlf;
+ 	} else {
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -610,6 +610,9 @@
+ 
+ 	/* setup console output */
+ 	PE_init_printf(FALSE);
++#if defined(PLQ110_CPU0)
++	kprintf("PLQ110 CPU0: XNU 11417.140.69 MMU + native framebuffer active\n");
++#endif
+ 
+ #if __arm64__
+ #if DEBUG

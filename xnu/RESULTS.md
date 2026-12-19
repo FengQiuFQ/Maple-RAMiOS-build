@@ -1,4 +1,23 @@
-# CPU0 object build result — 2026-12-19
+# CPU0 full-build result — 2026-12-19
+
+Run `50472647952`, source `7a4f9544aa8ac3dacd5dac8ebcb98232c510bc01`, completed both independent architectures on 2026-12-19 at 09:52 UTC. Neither produced a complete kernel executable.
+
+- Both arm64 and arm64e compiled six real objects, including `start.o`, built `libArmCpu.a`, `libArmDTPlatform.a` and the real `libfirehose_kernel.a`, and passed their relocatable platform links.
+- Local checks matched every reported object/archive size and SHA256. Each partial link remains `MH_OBJECT` with 444 undefined symbols.
+- arm64 reached the public pmap implementation and stopped at the absent `arm64/ppl/sart.h` include. Its BSD file list completed.
+- arm64e stopped on absent matching PAC/JOP machine definitions in `osfmk/arm64/status.c` and `bsd/dev/arm64/sysctl.c`. This configuration remains available in its separate artifact.
+
+| Artifact | Bytes | SHA256 |
+|---|---:|---|
+| arm64 `libfirehose_kernel.a` | 38320 | `94851b155ae06e99860dd24207b0611c390a4be1c1a7854e150cc18b9fe21ebf` |
+| arm64 `plq110-cpu0-platform.partial.o` | 308112 | `bf854efd8dc082e41fc43a5718f5c3cf7c6fa6a757e8af4042f8f2de52301f1e` |
+| arm64e `libfirehose_kernel.a` | 37984 | `72cf2d6a90e211fc86064073310eed03ebf4d83d7017a2d0ec11526513f1ce2e` |
+
+Retrieve the two artifacts with `gh run download 50472647952 --repo FengQiuFQ/Maple-RAMiOS-build --name ace6-xnu-11417-cpu0-arm64 --dir out-arm64` and the corresponding `ace6-xnu-11417-cpu0-arm64e` name.
+
+The next source revision selects arm64 only, adds the sixteen-page 4 KiB startup pool and source-level video checkpoints, and compiles the Apple DMA bootstrap under its published hardware selectors. Its result must be read from that revision's own Actions report. This branch has no image-package, device-boot or interaction result.
+
+## Historical five-object result
 
 - Build source: `3175af1e016d43557a613a6ef3f2266327832df6`, branch `ace6-xnu`.
 - [Actions run 50457289926](https://github.com/FengQiuFQ/Maple-RAMiOS-build/actions/runs/50457289926): success, job duration 59 seconds, 2026-12-19 06:59–07:00 UTC.
