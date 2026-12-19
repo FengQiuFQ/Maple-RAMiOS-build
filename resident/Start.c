@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include <Uefi.h>
 #include <Library/DxeServicesLib.h>
+#include <Library/PrintLib.h>
+#include <Library/SerialPortLib.h>
 #include <Library/UefiBootServicesTableLib.h>
+
+STATIC VOID Stage (CONST CHAR8 *Name, EFI_STATUS Status)
+{
+  CHAR8 Line[80];
+  UINTN N = AsciiSPrint (Line, sizeof (Line), "\r\nMAPLE / %a: %r\r\n", Name, Status);
+  SerialPortWrite ((UINT8 *)Line, N);
+}
 
 EFI_STATUS EFIAPI Ace6DiagnosticEntry (EFI_HANDLE Image, EFI_SYSTEM_TABLE *Table)
 {
@@ -9,10 +18,16 @@ EFI_STATUS EFIAPI Ace6DiagnosticEntry (EFI_HANDLE Image, EFI_SYSTEM_TABLE *Table
   EFI_HANDLE Child;
   VOID *Data;
   UINTN Size;
-  EFI_STATUS Status = GetSectionFromAnyFv (&Guid, EFI_SECTION_RAW, 0, &Data, &Size);
+  EFI_STATUS Status;
+  Stage ("DXE GOP", EFI_SUCCESS);
+  Status = GetSectionFromAnyFv (&Guid, EFI_SECTION_RAW, 0, &Data, &Size);
+  Stage ("Find return-a", Status);
   if (EFI_ERROR (Status)) return Status;
   Status = gBS->LoadImage (FALSE, Image, NULL, Data, Size, &Child);
   gBS->FreePool (Data);
+  Stage ("LoadImage", Status);
   if (EFI_ERROR (Status)) return Status;
-  return gBS->StartImage (Child, NULL, NULL);
+  Status = gBS->StartImage (Child, NULL, NULL);
+  Stage ("StartImage returned", Status);
+  return Status;
 }

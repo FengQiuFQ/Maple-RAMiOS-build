@@ -28,9 +28,13 @@ bash ../diagnostic/build.sh
 cp ../diagnostic/out/ace6-12g-display.fd out/ace6-12g-handoff.fd
 cp ../diagnostic/out/licenses/* out/licenses/
 cp ../diagnostic/out/FVMAIN.Fv.txt out/
-clang --target=aarch64-linux-gnu -c ../diagnostic/deps/mu/BootShim/BootShim.S -o "$dir/shim.o" \
+# Use the instruction handoff from the PLQ110 boot-tail, without its XNUP mailbox.
+sed '/^_Entry:$/a\  dsb sy\n  ic iallu\n  dsb sy\n  isb' \
+    ../diagnostic/deps/mu/BootShim/BootShim.S > "$dir/handoff-shim.S"
+clang --target=aarch64-linux-gnu -c "$dir/handoff-shim.S" -o "$dir/shim.o" \
     -DREQUIRES_KERNEL_HEADER=1 -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000
 llvm-objcopy -O binary "$dir/shim.o" out/BootShim.bin
+test "$(stat -c %s out/BootShim.bin)" = 128
 cd out
 llvm-readobj --file-headers loader-candidate.efi > pe.txt
 grep 'Machine: IMAGE_FILE_MACHINE_ARM64' pe.txt

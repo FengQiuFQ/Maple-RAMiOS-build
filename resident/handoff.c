@@ -7,6 +7,7 @@
 
 static const struct a_profile *const original = (void *)0xa73ff000ULL;
 static struct plq110_ufs_range boot[2];
+static void note(int y, const char *s);
 
 static int prepare_unit(unsigned index)
 {
@@ -35,18 +36,26 @@ static int prepare_unit(unsigned index)
 static int discover(void)
 {
     uint32_t lun;
-    if (!plq_k90_storage_start() || !plq110_ro_hc_boot_lun_get(&plq_k90_host, &lun) || lun != 2)
-        return 0;
+    note(600, "01 / UFS controller");
+    if (!plq_k90_storage_start()) return 0;
+    note(600, "02 / Boot LUN 2");
+    if (!plq110_ro_hc_boot_lun_get(&plq_k90_host, &lun) || lun != 2) return 0;
     plq_k90_lun4_ctx.host = &plq_k90_host;
-    if (!plq110_ro_hc_capacity_lun(&plq_k90_host, 4, &plq_k90_lun4_ctx.blocks) ||
-        prepare_unit(0) < 0 || prepare_unit(1) < 0) return 0;
+    note(600, "03 / LUN 4 capacity");
+    if (!plq110_ro_hc_capacity_lun(&plq_k90_host, 4, &plq_k90_lun4_ctx.blocks)) return 0;
+    note(600, "04 / LUN 0 GPT");
+    if (prepare_unit(0) < 0) return 0;
+    note(600, "05 / LUN 4 GPT");
+    if (prepare_unit(1) < 0) return 0;
     int found[2];
     for (unsigned i = 0; i < 2; i++) {
+        note(600, i ? "07 / Read boot_b" : "06 / Read boot_a");
         if (boot[i].blocks != (96u << 20) / PLQ110_UFS_BLOCK_BYTES ||
             !plq110_k90_lun4_read(&plq_k90_lun4_ctx, boot[i].start, 2, ufs_buffer) ||
             memcmp(ufs_buffer, "ANDROID!", 8) || plq_gpt_u32(ufs_buffer + 40) != 4) return 0;
         found[i] = boot_image_is_loader(ufs_buffer, SLOT_HEAD_BYTES);
     }
+    note(600, "08 / Identify loader and Android");
     slot_choose(found[0], found[1], &loader_slot, &android_slot);
     return loader_slot == 'b' && android_slot == 'a';
 }
@@ -86,10 +95,9 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
     ui_fill(0, 0, SCREEN.width, SCREEN.height, UI_BG);
     ui_draw_text_ex(96, 380, "MAPLE / ACE 6", 4, 32, UI_WHITE, UI_BG, 0, 1);
     clean_dcache(SCREEN.base, SCREEN.base + SCREEN.height * SCREEN.stride);
-    note(600, "Reading UFS boot slots");
     if (!discover()) {
-        note(600, "UFS / slot profile mismatch");
         ui_log();
+        clean_dcache(SCREEN.base, SCREEN.base + SCREEN.height * SCREEN.stride);
         for (;;) __asm__ volatile("wfe");
     }
     note(600, "PLQ110   /   Loader B   /   Android A   /   Boot LUN 2");
@@ -126,9 +134,15 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
             log_len = mark;
         }
     }
-    note(1140, "Restoring Android A");
-    if (restore_unit(1) && restore_unit(0) && plq110_ro_hc_boot_lun_set(&plq_k90_host, 1))
-        reboot();
-    note(1140, "Android handoff failed");
+    note(1140, "09 / Restore LUN 4");
+    if (!restore_unit(1)) goto failed;
+    note(1140, "10 / Restore LUN 0");
+    if (!restore_unit(0)) goto failed;
+    note(1140, "11 / Select Boot LUN 1");
+    if (!plq110_ro_hc_boot_lun_set(&plq_k90_host, 1)) goto failed;
+    note(1140, "12 / Restart Android A");
+    reboot();
+failed:
+    note(1220, "Android handoff stopped");
     for (;;) __asm__ volatile("wfe");
 }

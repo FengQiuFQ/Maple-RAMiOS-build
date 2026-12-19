@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Run the PLQ110 loader's actual GPT and v4 detectors via Android's block layer.
+#define _GNU_SOURCE
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <stdio.h>
@@ -11,7 +12,7 @@
 #include "slot-preview.h"
 #include "return-a.h"
 
-static uint8_t scratch[11][PLQ110_UFS_BLOCK_BYTES] __attribute__((aligned(8)));
+static uint8_t scratch[11][PLQ110_UFS_BLOCK_BYTES] __attribute__((aligned(4096)));
 static struct a_profile baseline;
 
 static bool read_block(void *ctx, uint32_t lba, uint8_t *block)
@@ -21,7 +22,8 @@ static bool read_block(void *ctx, uint32_t lba, uint8_t *block)
 
 static int scan(unsigned lun, const char *path)
 {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    // The boot partition and its parent LUN have distinct block-device caches.
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_DIRECT);
     uint64_t bytes;
     int block;
     if (fd < 0 || ioctl(fd, BLKGETSIZE64, &bytes) || ioctl(fd, BLKSSZGET, &block)) {
@@ -53,7 +55,7 @@ static int scan(unsigned lun, const char *path)
         struct plq110_ufs_range ranges[] = {a, b};
         for (int i = 0; i < 2; i++) {
             struct plq110_ufs_range r = ranges[i];
-            uint8_t head[SLOT_HEAD_BYTES] __attribute__((aligned(8)));
+            static uint8_t head[SLOT_HEAD_BYTES] __attribute__((aligned(4096)));
             if (r.blocks * block < sizeof(head) ||
                 pread(fd, head, sizeof(head), r.start * block) != sizeof(head)) return 1;
             detected[i] = boot_image_is_loader(head, sizeof(head));
