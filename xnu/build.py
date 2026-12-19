@@ -263,25 +263,45 @@ def export_link_kit(xnu, kernel, sdk):
                               "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
 
 
-def board_bsd_object(xnu, kernel):
-    """Build the alternative board entry with exactly the BSD kernel recipe."""
-    rec = json.loads((kernel / "bsd/RELEASE/bsd_init.o.json").read_text().strip().rstrip(","))
-    source = xnu / "bsd/kern/bsd_init.c"
+def board_bsd_object(kernel, source, variant, callback):
+    """Replay the captured Apple compiler invocation for one board-specific object."""
+    rec = json.loads((kernel / "bsd/RELEASE" / (source.stem + ".o.json")).read_text().strip().rstrip(","))
     assert source.samefile(rec["file"])
+    obj = OUT / (source.stem + ".plq110.o")
+    command = rec["arguments"]
+    command[command.index(rec["file"])] = str(variant)
+    command[command.index("-o") + 1] = str(obj)
+    command += ["-iquote", str(source.parent)]
+    run(command, cwd=rec["directory"], log=obj.with_suffix(".log").name)
+    undefined = run(["xcrun", "nm", "-uj", obj]).stdout.splitlines()
+    assert undefined.count("_" + callback) == 1
+    REPORT["objects"][obj.name] = audit(obj)
+
+
+def board_bsd_objects(xnu, kernel):
+    source = xnu / "bsd/kern/bsd_init.c"
     variant = BUILD / "bsd_init.c"
     shutil.copyfile(source, variant)
     decl = "extern void bsd_bufferinit(void);"
     replace(variant, decl, decl + "\nextern void plq110_bsd_start(void);")
     replace(variant, "\tbsd_bufferinit();\n", "\tbsd_bufferinit();\n\tplq110_bsd_start();\n")
-    obj = OUT / "bsd_init.plq110.o"
-    command = rec["arguments"]
-    command[command.index(rec["file"])] = str(variant)
-    command[command.index("-o") + 1] = str(obj)
-    command += ["-iquote", str(source.parent)]
-    run(command, cwd=rec["directory"], log="bsd_init.plq110.log")
-    undefined = run(["xcrun", "nm", "-uj", obj]).stdout.splitlines()
-    assert undefined.count("_plq110_bsd_start") == 1
-    REPORT["objects"][obj.name] = audit(obj)
+    board_bsd_object(kernel, source, variant, "plq110_bsd_start")
+
+    # Only the full volume target links this variant. Normal root authentication
+    # has already run in bsd_init; use the initial process's existing scratch page.
+    source = xnu / "bsd/kern/kern_exec.c"
+    variant = BUILD / source.name
+    shutil.copyfile(source, variant)
+    alloc = ("mach_vm_allocate_kernel(map, &scratch_addr, map_page_size,\n"
+             "\t    VM_MAP_KERNEL_FLAGS_ANYWHERE());\n")
+    replace(variant, "\t(void) " + alloc,
+            "\textern int ace6_mount_startup_volumes(proc_t, user_addr_t, size_t);\n"
+            "\tkern_return_t kr = " + alloc +
+            "\tif (kr != KERN_SUCCESS) {\n"
+            "\t\tpanic(\"init scratch allocation: %d\", kr);\n\t}\n"
+            "\terror = ace6_mount_startup_volumes(p, scratch_addr, map_page_size);\n"
+            "\tif (error) {\n\t\tpanic(\"startup volume mount: %d\", error);\n\t}\n")
+    board_bsd_object(kernel, source, variant, "ace6_mount_startup_volumes")
 
 
 def build_ufs(kernel, native):
@@ -623,7 +643,7 @@ def build():
         raise subprocess.CalledProcessError(result.returncode, result.args)
     if ARCH == "arm64e":
         export_link_kit(XNU, kernel_obj, SDK)
-        board_bsd_object(XNU, kernel_obj)
+        board_bsd_objects(XNU, kernel_obj)
         build_ufs(kernel_obj, OUT / "mach.release.plq110_cpu0.unstripped.noctf")
 
 
