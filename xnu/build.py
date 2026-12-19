@@ -17,6 +17,7 @@ SOURCES = json.loads((ROOT / "sources.json").read_text())
 REPORT = {
     "target": "PLQ110 / SM8750 / CPU0 / D74AP iOS 18.6.2 22G100",
     "source_version": "11417.140.69", "triple": "arm64e-apple-ios18.0",
+    "build_revision": os.environ.get("GITHUB_SHA"), "run_id": os.environ.get("GITHUB_RUN_ID"),
     "sources": SOURCES, "objects": {}, "archives": {},
     "full_kernel": "not linked; this build contains component and entry objects",
     "hardware": "not tested",
@@ -91,6 +92,9 @@ def build():
             '#ifdef ARM64_BOARD_CONFIG_PLQ110_CPU0\n#include <pexpert/arm64/PLQ110_CPU0.h>\n#endif\n\n#ifdef ARM64_BOARD_CONFIG_VMAPPLE')
     replace(XNU / "osfmk/arm64/proc_reg.h", "#elif defined (VMAPPLE)\n",
             "#elif defined (PLQ110_CPU0)\n#define MMU_I_CLINE 6\n#define MMU_CLINE 6\n\n#elif defined (VMAPPLE)\n")
+    machine_config = XNU / "config/MASTER.arm64.plq110_cpu0"
+    machine_config.write_text("# ARM_EXTRAS_BASE = [ nos_arm_asm ]\n" + (XNU / "config/MASTER.arm64").read_text())
+    shutil.copy2(machine_config, OUT)
 
     platform = DEPS / "libplatform"
     shutil.copytree(platform / "include", SDK / "usr/local/include", dirs_exist_ok=True)
@@ -189,6 +193,17 @@ def build():
         else:
             REPORT["objects"][name] = {"status": "compile failed", "exit_code": result.returncode,
                                       "log": name + ".log"}
+
+    members = [OUT / name for name, item in REPORT["objects"].items() if item.get("kind") == "MH_OBJECT"]
+    partial = OUT / "plq110-cpu0-platform.partial.o"
+    result = run(["xcrun", "ld", "-r", "-arch", "arm64e", "-platform_version", "ios", "18.0", "18.5",
+                  "-o", partial, *members], log="partial-link.log", required=False)
+    if result.returncode == 0:
+        REPORT["partial_link"] = audit(partial) | {"purpose": "relocatable partial link; unresolved symbols retained",
+                                                   "members": [path.name for path in members]}
+    else:
+        REPORT["partial_link"] = {"status": "link failed", "exit_code": result.returncode,
+                                  "log": "partial-link.log"}
     run(["git", "diff", "--", "pexpert", "osfmk/arm64/proc_reg.h", "bsd/sys/make_symbol_aliasing.sh"],
         cwd=XNU, log="xnu-source.diff.txt")
     REPORT["status"] = "component objects and archives built"
