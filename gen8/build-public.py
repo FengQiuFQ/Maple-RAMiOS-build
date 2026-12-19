@@ -137,7 +137,7 @@ def build_connected(native, host, dest):
     (fixture / "connected.txt").write_text(decode + "\n")
 
 
-def build_ios(native, mesa_src, dest):
+def build_ios(native, mesa_src, dest, *, air_only=False):
     sdk = output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"])
     cc = output(["xcrun", "--sdk", "iphoneos", "--find", "clang"])
     cxx = output(["xcrun", "--sdk", "iphoneos", "--find", "clang++"])
@@ -164,6 +164,9 @@ def build_ios(native, mesa_src, dest):
              native / "cpp/air-to-nir/src" / name, "-o", target])
         air_objects.append(target)
     run(["xcrun", "libtool", "-static", "-o", lib / "libNativeMetalA830AIR.a", *air_objects])
+    if air_only:
+        shutil.copytree(native / "cpp/air-to-nir/include/air_to_nir", ios / "include/air_to_nir")
+        return
     pm4_objects = []
     for source in ["cpp/pm4-a740/src/ib_writer.cpp", "cpp/pm4-a830/src/descriptors_a830.cpp",
                    "cpp/pm4-a830/src/pm4_a830.cpp"]:
@@ -262,15 +265,46 @@ def build(root, native):
         (dest / "sha256.json").write_text(json.dumps(records, indent=2) + "\n")
 
 
+def build_air_names(root, native):
+    """Compile the upstream descriptor ABI against the same A830 Mesa backend."""
+    commit = "80ef94b38ef25e6c671149c409f5d52013f47aad"
+    header = "cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h"
+    source = "cpp/air-to-nir/src/air_to_nir_cabi.cpp"
+    run(["git", "-C", native, "fetch", "--depth=2",
+         "https://github.com/UniXNU/NativeMetal.git", commit])
+    change = subprocess.check_output(["git", "-C", native, "diff",
+                                      commit + "^", commit, "--", header, source])
+    subprocess.run(["git", "-C", native, "apply", "-"], input=change, check=True)
+    dest = root / "out"
+    dest.mkdir()
+    mesa = checkout(root, "mesa")
+    for patch in sorted((native / "patches").glob("000*.patch")):
+        run(["patch", "-d", mesa, "-p1", "-i", patch])
+    build_ios(native, mesa, dest, air_only=True)
+    abi = dest / "ios-arm64e/obj/air_to_nir_cabi.cpp.o"
+    target = output(["otool", "-hv", abi]) + "\n" + output(["otool", "-l", abi])
+    assert "ARM64E" in target and "minos 18.6" in target
+    (dest / "target.txt").write_text(target + "\n")
+    manifest = {"pins": PINS, "names": commit, "target": "arm64e-apple-ios18.6",
+                "sources": {p: hashlib.sha256((native / p).read_bytes()).hexdigest()
+                            for p in (header, source)}}
+    (dest / "report.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    files = {str(p.relative_to(dest)): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in sorted(dest.rglob("*")) if p.is_file()}
+    (dest / "sha256.json").write_text(json.dumps(files, indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "build"])
+    parser.add_argument("action", choices=["prepare", "build", "air-names"])
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     root = args.root.resolve()
     native = prepare(root)
     if args.action == "build":
         build(root, native)
+    elif args.action == "air-names":
+        build_air_names(root, native)
 
 
 if __name__ == "__main__":
