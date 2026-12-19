@@ -1,8 +1,8 @@
-name: UI texture reference on system Metal
+name: Aligned fragment tint on system Metal
 on:
   push:
-    branches: [a830-texture-reference]
-    paths: ['ui-texture/reference.mm', '.github/workflows/texture-reference.yml']
+    branches: [a830-ui-ubo-reference]
+    paths: ['ui-texture/reference.mm', 'ui-texture/ui-texture.metal', '.github/workflows/texture-reference.yml']
 permissions:
   contents: read
 jobs:

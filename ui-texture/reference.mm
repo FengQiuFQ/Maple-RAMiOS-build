@@ -35,6 +35,8 @@ int main(int argc, char **argv) {
         };
         auto img = make(3,2,MTLTextureUsageShaderRead);
         auto dst = make(W,H,MTLTextureUsageRenderTarget);
+        const float rgba[20] = {0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, .5f,1,.25f,1};
+        auto tint = [dev newBufferWithBytes:rgba length:sizeof(rgba) options:MTLResourceStorageModeShared];
         [img replaceRegion:MTLRegionMake2D(0,0,3,2) mipmapLevel:0 withBytes:src bytesPerRow:12];
         auto sd = [MTLSamplerDescriptor new];
         sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterNearest;
@@ -51,6 +53,7 @@ int main(int argc, char **argv) {
         [enc setRenderPipelineState:state];
         [enc setScissorRect:MTLScissorRect{17,23,W-34,H-46}];
         [enc setFragmentTexture:img atIndex:0];
+        [enc setFragmentBuffer:tint offset:64 atIndex:0];
         [enc setFragmentSamplerState:[dev newSamplerStateWithDescriptor:sd] atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [enc endEncoding];
@@ -59,14 +62,15 @@ int main(int argc, char **argv) {
         if (cb.status != MTLCommandBufferStatusCompleted) { NSLog(@"%@", cb.error); return 4; }
         std::vector<uint32_t> pixels(W*H);
         [dst getBytes:pixels.data() bytesPerRow:4*W fromRegion:MTLRegionMake2D(0,0,W,H) mipmapLevel:0];
-        // Reference in byte units: premultiplied source + clear * (1 - source alpha).
+        // All source R and B bytes divide exactly by 2 and 4 respectively.
+        constexpr unsigned shiftBGRA[]={2,0,1,0};
         unsigned errors[7]={}, counts[7]={};
         uint32_t expected[7]={}, sample[7]={};
         for (unsigned i=0;i<7;i++) {
             uint32_t s=i<6 ? src[i] : 0;
             double weight = 1.0-double(s>>24)/255.;
             for (unsigned c=0;c<4;c++) {
-                unsigned value=((s>>(8*c))&255) + (c==3 ? 96 : 72-24*c)*weight+0.5;
+                unsigned value=(((s>>(8*c))&255)>>shiftBGRA[c]) + (c==3 ? 96 : 72-24*c)*weight+0.5;
                 expected[i]|=value<<(8*c);
             }
         }
