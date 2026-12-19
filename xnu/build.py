@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Build real arm64e CPU/platform objects from pinned public sources on macOS."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import struct
+import subprocess
+
+ROOT = Path(__file__).resolve().parent
+DEPS, BUILD, OUT = (ROOT / name for name in ("deps", "build", "out"))
+for directory in (DEPS, BUILD, OUT):
+    directory.mkdir(exist_ok=True)
+SOURCES = json.loads((ROOT / "sources.json").read_text())
+REPORT = {
+    "target": "PLQ110 / SM8750 / CPU0 / D74AP iOS 18.6.2 22G100",
+    "source_version": "11417.140.69", "triple": "arm64e-apple-ios18.0",
+    "sources": SOURCES, "objects": {}, "archives": {},
+    "full_kernel": "not linked; this build contains component and entry objects",
+    "hardware": "not tested",
+}
+
+
+def run(command, cwd=ROOT, log=None, required=True, env=None):
+    command = list(map(str, command))
+    print("+ " + shlex.join(command), flush=True)
+    result = subprocess.run(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    if log:
+        (OUT / log).write_text("$ " + shlex.join(command) + "\n" + result.stdout)
+    if result.returncode:
+        print(result.stdout[-7000:], flush=True)
+        if required:
+            raise subprocess.CalledProcessError(result.returncode, command)
+    return result
+
+
+def replace(path, old, new):
+    text = path.read_text()
+    assert text.count(old) == 1, (path, old)
+    path.write_text(text.replace(old, new))
+
+
+def audit(path):
+    data = path.read_bytes()
+    magic, cpu, subtype, kind, count = struct.unpack_from("<5I", data)
+    assert (magic, cpu, subtype & 0xFF, kind) == (0xFEEDFACF, 0x100000C, 2, 1), path
+    offset, deployment = 32, None
+    for _ in range(count):
+        command, size = struct.unpack_from("<II", data, offset)
+        if command == 0x32:
+            platform, minimum, sdk = struct.unpack_from("<III", data, offset + 8)
+            deployment = {"platform": platform, "minimum": minimum, "sdk": sdk}
+            assert platform == 2 and minimum == 18 << 16, (path, deployment)
+        offset += size
+    assert deployment, path
+    run(["xcrun", "nm", "-u", path], log=path.name + ".undefined.txt")
+    run(["xcrun", "otool", "-l", path], log=path.name + ".load-commands.txt")
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+            "kind": "MH_OBJECT", "architecture": "arm64e", "deployment": deployment}
+
+
+def build():
+    for name, (repository, revision) in SOURCES.items():
+        directory = DEPS / name
+        run(["git", "init", "-q", directory])
+        run(["git", "fetch", "-q", "--depth=1", "https://github.com/" + repository + ".git", revision], cwd=directory)
+        run(["git", "checkout", "-q", "--detach", "FETCH_HEAD"], cwd=directory)
+        assert run(["git", "rev-parse", "HEAD"], cwd=directory).stdout.strip() == revision
+    shutil.copy2(ROOT / "sources.json", OUT)
+    for name in SOURCES:
+        licenses = OUT / "licenses" / name
+        licenses.mkdir(parents=True, exist_ok=True)
+        for path in (DEPS / name).glob("*LICENSE*"):
+            if path.is_file():
+                shutil.copy2(path, licenses)
+
+    XNU, OBJ, SDK = DEPS / "xnu", BUILD / "obj", BUILD / "kernel-sdk"
+    SDK.mkdir(exist_ok=True)
+    run(["xcodebuild", "-version"], log="xcode-version.txt")
+    run(["xcrun", "clang", "--version"], log="clang-version.txt")
+    run(["xcrun", "--sdk", "iphoneos", "--show-sdk-version"], log="sdk-version.txt")
+    for name in ("ImageOS", "ImageVersion", "RUNNER_ARCH"):
+        REPORT[name] = os.environ.get(name)
+
+    # Apple 11417 omits headers still included by IOKit. Restore only public .h files.
+    restored = []
+    old_headers = DEPS / "driverkit-headers" / "iokit" / "DriverKit"
+    for path in old_headers.glob("*.h"):
+        target = XNU / "iokit" / "DriverKit" / path.name
+        if not target.exists():
+            shutil.copy2(path, target)
+            restored.append({"path": str(target.relative_to(XNU)),
+                             "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    (OUT / "restored-public-headers.json").write_text(json.dumps(restored, indent=2) + "\n")
+
+    # Select a CPU0 compilation profile without importing another board's machine configuration.
+    shutil.copy2(ROOT / "PLQ110_CPU0.h", XNU / "pexpert" / "pexpert" / "arm64")
+    replace(XNU / "pexpert/pexpert/arm64/board_config.h", "#ifdef ARM64_BOARD_CONFIG_VMAPPLE",
+            '#ifdef ARM64_BOARD_CONFIG_PLQ110_CPU0\n#include <pexpert/arm64/PLQ110_CPU0.h>\n#endif\n\n#ifdef ARM64_BOARD_CONFIG_VMAPPLE')
+    replace(XNU / "osfmk/arm64/proc_reg.h", "#elif defined (VMAPPLE)\n",
+            "#elif defined (PLQ110_CPU0)\n#define MMU_I_CLINE 6\n#define MMU_CLINE 6\n\n#elif defined (VMAPPLE)\n")
+
+    platform = DEPS / "libplatform"
+    shutil.copytree(platform / "include", SDK / "usr/local/include", dirs_exist_ok=True)
+    shutil.copytree(platform / "private", SDK / "usr/local/include", dirs_exist_ok=True)
+    shutil.copytree(platform / "private/platform",
+                    SDK / "System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform",
+                    dirs_exist_ok=True)
+    os_headers = SDK / "usr/local/include/os"
+    os_headers.mkdir(exist_ok=True)
+    for path in (DEPS / "libdispatch/os").glob("*.h"):
+        result = run(["unifdef", "-DKERNEL=1", "-DOS_FIREHOSE_SPI=1",
+                      "-DOS_VOUCHER_ACTIVITY_SPI_TYPES=1", "-UOS_VOUCHER_ACTIVITY_SPI", path], required=False)
+        assert result.returncode in (0, 1), path
+        (os_headers / path.name).write_text(result.stdout)
+    run(["make", "install", "-j3", "OBJROOT=" + str(BUILD / "availability"),
+         "SYMROOT=" + str(BUILD / "availability"), "DSTROOT=" + str(SDK),
+         "CMAKE=" + shutil.which("cmake"), "NINJA=" + shutil.which("ninja")],
+        cwd=DEPS / "AvailabilityVersions", log="availability.log")
+    replace(XNU / "bsd/sys/make_symbol_aliasing.sh",
+            'AVAILABILITY_PL="${SDKROOT}/${DRIVERKITROOT}/usr/local/libexec/availability.pl"',
+            'AVAILABILITY_PL="${XNU_AVAILABILITY_PL}"')
+    iphone_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).stdout.strip()
+    env = os.environ | {"XNU_AVAILABILITY_PL": str(SDK / "usr/local/libexec/availability.pl")}
+    common = ["SDKROOT=iphoneos", "SDKVERSION=18.0", "ARCH_CONFIGS=ARM64",
+              "MACHINE_CONFIGS=PLQ110_CPU0", "SUPPORTED_ARM64_MACHINE_CONFIGS=PLQ110_CPU0",
+              "MACHINE_FLAGS_ARM64_PLQ110_CPU0=-DARM64_BOARD_CONFIG_PLQ110_CPU0 -march=armv8.3-a",
+              "KERNEL_CONFIGS=DEVELOPMENT", "ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e",
+              "RC_ProjectSourceVersion=11417.140.69", "RC_DARWIN_KERNEL_VERSION=24.6.0",
+              "BUILD_LTO=0", "MAKEJOBS=-j3", "OBJROOT=" + str(OBJ),
+              "SYMROOT=" + str(BUILD / "sym"), "DSTROOT=" + str(SDK),
+              "INCFLAGS_SDK=-I" + str(SDK / "usr/local/include") + " -I" + str(XNU / "pexpert")
+              + " -I" + iphone_sdk + "/usr/include",
+              "INCFLAGS_PLATFORM=-I" + str(SDK / "System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform")]
+    (OUT / "make-arguments.json").write_text(json.dumps(common, indent=2) + "\n")
+    run(["make", "exporthdrs", *common], cwd=XNU, env=env, log="exporthdrs.log")
+
+    kernel_obj = OBJ / "DEVELOPMENT_ARM64_PLQ110_CPU0"
+    component_args = {}
+    for component in ("iokit", "osfmk", "pexpert"):
+        target = kernel_obj / component
+        directory = target / "DEVELOPMENT"
+        directory.mkdir(parents=True, exist_ok=True)
+        conf_env = env | {"SRCROOT": str(XNU), "OBJROOT": str(OBJ),
+                          "SOURCE": str(XNU / component / "conf") + "/"}
+        run([XNU / "SETUP/config/doconf", "-c", "-cpu", "arm64", "-soc", "plq110_cpu0",
+             "-platform", "iPhoneOS", "-d", directory, "-s", XNU / component / "conf",
+             "-m", XNU / "config", "DEVELOPMENT"], cwd=XNU, env=conf_env, log=component + "-config.log")
+        component_args[component] = [*common, "SRCROOT=" + str(XNU),
+            "CURRENT_KERNEL_CONFIG=DEVELOPMENT", "CURRENT_ARCH_CONFIG=ARM64",
+            "CURRENT_MACHINE_CONFIG=PLQ110_CPU0", "SOURCE=" + str(XNU / component) + "/",
+            "TARGET=" + str(target) + "/", "OBJPATH=" + str(kernel_obj),
+            "RELATIVE_SOURCE_PATH=" + component + "/"]
+
+    directory = kernel_obj / "iokit/DEVELOPMENT"
+    run(["make", "IOPlatformExpert.cpo", *component_args["iokit"]], cwd=directory,
+        env=env, log="IOPlatformExpert.log")
+    shutil.copy2(directory / "IOPlatformExpert.cpo", OUT / "IOPlatformExpert.o")
+    REPORT["objects"]["IOPlatformExpert.o"] = audit(OUT / "IOPlatformExpert.o")
+    record = json.loads((directory / "IOPlatformExpert.cpo.json").read_text().strip().rstrip(","))
+    for component in ("ArmCpu", "ArmDTPlatform"):
+        source, output = DEPS / component / (component + ".cpp"), OUT / (component + ".o")
+        arguments, command, index = record["arguments"], [], 0
+        while index < len(arguments):
+            value = arguments[index]
+            if value in ("-o", "-MF", "-MJ"):
+                if value == "-o":
+                    command += ["-o", str(output)]
+                index += 2
+                continue
+            if value == "-Xclang" and arguments[index + 1].startswith("-W"):
+                index += 2
+                continue
+            if value == record["file"]:
+                command.append(str(source))
+            elif not value.startswith("-W") and value not in ("-MD", "-MP"):
+                command.append(value)
+            index += 1
+        command += ["-I", str(XNU / "osfmk"), "-Wall", "-Wextra", "-Werror",
+                    "-Wno-unused-parameter", "-Wno-c99-designator", "-Wno-reorder-init-list",
+                    "-Wno-deprecated-enum-enum-conversion", "-Wno-unnecessary-virtual-specifier"]
+        (OUT / (component + "-command.json")).write_text(json.dumps(command, indent=2) + "\n")
+        run(command, cwd=record["directory"], env=env, log=component + ".log")
+        REPORT["objects"][output.name] = audit(output)
+        archive = OUT / ("lib" + component + ".a")
+        run(["xcrun", "ar", "rcs", archive, output])
+        REPORT["archives"][archive.name] = {"kind": "static archive", "members": [output.name],
+            "bytes": archive.stat().st_size, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
+
+    for component, name in (("pexpert", "pe_init.o"), ("osfmk", "arm_init.o"), ("osfmk", "start.o")):
+        directory = kernel_obj / component / "DEVELOPMENT"
+        result = run(["make", name, *component_args[component]], cwd=directory, env=env,
+                     log=name + ".log", required=False)
+        if result.returncode == 0:
+            shutil.copy2(directory / name, OUT / name)
+            REPORT["objects"][name] = audit(OUT / name)
+        else:
+            REPORT["objects"][name] = {"status": "compile failed", "exit_code": result.returncode,
+                                      "log": name + ".log"}
+    run(["git", "diff", "--", "pexpert", "osfmk/arm64/proc_reg.h", "bsd/sys/make_symbol_aliasing.sh"],
+        cwd=XNU, log="xnu-source.diff.txt")
+    REPORT["status"] = "component objects and archives built"
+
+
+try:
+    build()
+finally:
+    (OUT / "report.json").write_text(json.dumps(REPORT, indent=2) + "\n")

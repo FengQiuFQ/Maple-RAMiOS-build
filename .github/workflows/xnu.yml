@@ -1,0 +1,27 @@
+name: Ace 6 XNU CPU0 objects
+on:
+  workflow_dispatch:
+  push:
+    branches: [ace6-xnu]
+    paths: ['xnu/**', '.github/workflows/xnu.yml']
+permissions:
+  contents: read
+jobs:
+  objects:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile pinned public XNU and platform components
+        run: python3 xnu/build.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ace6-xnu-11417-cpu0-objects
+          path: xnu/out/
+          if-no-files-found: error
+          retention-days: 7

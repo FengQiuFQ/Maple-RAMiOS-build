@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+/* CPU0 object compilation profile. Runtime board parameters come from the DT. */
+#ifndef MAPLE_PLQ110_CPU0_H
+#define MAPLE_PLQ110_CPU0_H
+
+#define PLQ110_CPU0 1
+#define ARM_ARCH_TIMER 1
+#define MAX_CPUS 1
+#define MAX_CPU_CLUSTERS 1
+#define MAX_L2_CLINE 6
+#define __ARM_ARCH__ 8
+#define __ARM_VMSA__ 8
+#define __ARM_VFP__ 4
+#define __ARM_COHERENT_CACHE__ 1
+#define __ARM_DEBUG__ 7
+#define __ARM64_PMAP_SUBPAGE_L1__ 1
+
+#endif

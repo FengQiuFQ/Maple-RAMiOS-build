@@ -1,0 +1,4 @@
+deps/
+build/
+out/
+__pycache__/
