@@ -30,7 +30,8 @@ clang --target=aarch64-unknown-windows -ffreestanding -fno-builtin -fno-stack-pr
 lld-link /subsystem:efi_application /entry:efi_main /nodefaultlib /opt:ref /timestamp:0 \
     /out:out/return-a.efi "$dir/handoff.obj"
 cp out/return-a.efi ../diagnostic/ace6Pkg/Diagnostic/
-bash ../diagnostic/build.sh
+bash ../diagnostic/build.sh ../resident/stage-exit.py
+cp ../diagnostic/Build/ace6Pkg/DEBUG_CLANGPDB/AARCH64/{DxeCore,Ace6Diagnostic}.efi out/
 cp ../diagnostic/out/ace6-12g-display.fd out/ace6-12g-xnu.fd
 cp ../diagnostic/out/licenses/* out/licenses/
 cp ../diagnostic/out/FVMAIN.Fv.txt out/
@@ -53,5 +54,5 @@ grep 'Machine: IMAGE_FILE_MACHINE_ARM64' pe.txt
 grep 'Subsystem: IMAGE_SUBSYSTEM_EFI_APPLICATION' pe.txt
 llvm-readobj --file-headers return-a.efi > return-a-pe.txt
 grep 'Subsystem: IMAGE_SUBSYSTEM_EFI_APPLICATION' return-a-pe.txt
-sha256sum loader-candidate.efi candidate.json slot_choice.h ace6-slots return-a.efi \
+sha256sum loader-candidate.efi candidate.json slot_choice.h ace6-slots return-a.efi DxeCore.efi Ace6Diagnostic.efi \
     ace6-12g-xnu.fd BootShim.bin > SHA256SUMS

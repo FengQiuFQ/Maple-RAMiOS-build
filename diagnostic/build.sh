@@ -18,6 +18,7 @@ git -C deps/edk submodule update --init --depth 1 --jobs 3 \
     BaseTools/Source/C/BrotliCompress/brotli MdeModulePkg/Library/BrotliCustomDecompressLib/brotli \
     MdePkg/Library/BaseFdtLib/libfdt MdePkg/Library/MipiSysTLib/mipisyst
 python3 stage.py
+if (( $# )); then python3 "$1"; fi
 export WORKSPACE="$PWD"
 export EDK_TOOLS_PATH="$PWD/deps/edk/BaseTools" CONF_PATH="$PWD/Conf"
 export PACKAGES_PATH="$PWD:$PWD/deps/edk:$PWD/deps/plus:$PWD/deps/oem:$PWD/deps/mu/Silicon/Silicium"

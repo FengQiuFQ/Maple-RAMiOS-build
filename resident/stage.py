@@ -35,7 +35,8 @@ def section(start, end):
     + section("STATIC\nVOID\nPlaceImage", "// The table for free memory"))
 inf = pkg / "Diagnostic/Diagnostic.inf"
 inf.write_text(inf.read_text().replace("  PrintLib", "  DxeServicesLib\n  DxeServicesTableLib\n  PrintLib")
-               .replace("  Diagnostic.c", "  Diagnostic.c\n  Entry.S")
+    .replace("  Diagnostic.c", "  Diagnostic.c\n  Entry.S")
+    .replace("  SerialPortLib", "  SerialPortLib\n  TimerLib")
                .replace("  BaseLib", "  BaseLib\n  BaseMemoryLib")
                .replace("  MdePkg/MdePkg.dec", "  MdePkg/MdePkg.dec\n  MdeModulePkg/MdeModulePkg.dec"))
 mem = pkg / "Library/MemoryMapLib/MemoryMapLib.c"

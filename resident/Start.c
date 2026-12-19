@@ -6,6 +6,7 @@
 #include <Library/DxeServicesTableLib.h>
 #include <Library/PrintLib.h>
 #include <Library/SerialPortLib.h>
+#include <Library/TimerLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include "BootArgs.h"
 #include "BootVideo.h"
@@ -113,7 +114,7 @@ EFI_STATUS EFIAPI Ace6DiagnosticEntry (EFI_HANDLE Image, EFI_SYSTEM_TABLE *Table
   if (EFI_ERROR (Status)) return Status;
   Status = EFI_ERROR (Claim) ? Claim : BootXnu (Image);
   Stage ("XNU handoff", Status);
-  gBS->Stall (5000000);
+  MicroSecondDelay (5000000);
   register UINT64 Fid __asm__ ("x0") = 0x84000009;
   __asm__ volatile ("dsb sy\n smc #0" : "+r"(Fid) : : "x1", "x2", "x3", "memory");
   CpuDeadLoop ();
