@@ -22,6 +22,8 @@ Apple source objects use XNU's `BUILD_WERROR=0` because Xcode 16.4 reports exist
 
 The arm64e target selects RELEASE to match the collection's IOKit virtual interfaces. The RELEASE profile keeps `secure_kernel` and retains printf and kprintf text. The kernel and libpthread use the same configuration. The public Nuwa [overflow layout](https://github.com/pubglite55/UniXNU-nuwa/blob/d82fc195e22df547770e56ae16648db91c1be429/patches/xnuprelink/0001-fileset-allocate-overflowing-segments.patch) puts native code after the retained modules in separate root RX segments. XNU accounts for the original module text independently of the new native text and data ranges.
 
+PLQ110 uses the arm64 private exports without the 35 Apple-specific IOMMU, SART, DART, NVMe PPL and UAT symbols. Tightbeam exports follow the Exclaves selection. This single configuration feeds the link, symbol sets and the original `check_all_exports`. The general `pmap_cs_configuration` and `pmap_has_iofilter_protected_write` queries use the implementations in the same XNU release's SPTM source. The first reads the current code signing configuration, and the second reports the board feature. Consumer compatibility is verified separately during local collection assembly.
+
 Artifact `ace6-xnu-11417-cpu0-<arch>` contains:
 
 - The linked `mach.release.plq110_cpu0` (arm64e) or `mach.development.plq110_cpu0` (arm64) when final linking completes, plus available unstripped variants.

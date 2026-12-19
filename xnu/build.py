@@ -119,6 +119,29 @@ def fileset_memory(xnu):
             "\t\tvm_kernel_slid_top = MAX(vm_slinkedit, MAX(vm_kernel_etext, edata));")
 
 
+def board_exports(xnu):
+    # The SM8750 uses an Arm SMMU, not the Apple DART/SART/UAT drivers.
+    exports = xnu / "config/Private.arm64.exports"
+    apple_dma = ("_pmap_iommu_", "_nvme_ppl_get_desc", "_sart_get_desc", "_uat_get_desc",
+                 "_t8020dart_", "_t6000dart_", "_t8110dart_",
+                 "__ZN26IOUnifiedAddressTranslator", "__ZTV26IOUnifiedAddressTranslator")
+    lines = exports.read_text().splitlines(keepends=True)
+    native = [line for line in lines if not line.startswith(apple_dma)]
+    assert len(lines) - len(native) == 35
+    exports.write_text("".join(native))
+    shutil.copy2(exports, OUT)
+    # Use the same component selection for the Tightbeam provider and its exports.
+    tightbeam = "TIGHTBEAM_EXPORTS := $(SRCROOT)/config/libTightbeam.exports"
+    replace(xnu / "makedefs/MakeInc.def", tightbeam,
+            "ifeq ($(EXCLAVES_ENABLED),1)\n" + tightbeam + "\nendif")
+    # Both pmap implementations can use the public configuration queries.
+    sptm = (xnu / "osfmk/arm64/sptm/pmap/pmap.c").read_text()
+    with (xnu / "osfmk/arm/pmap/pmap.c").open("a") as output:
+        for signature in ("int\npmap_cs_configuration(void)", "bool\npmap_has_iofilter_protected_write(void)"):
+            start = sptm.index(signature)
+            output.write("\n" + sptm[start:sptm.index("\n}", start) + 2] + "\n")
+
+
 def audit(path):
     data = path.read_bytes()
     magic, cpu, subtype, kind, count = struct.unpack_from("<5I", data)
@@ -197,6 +220,7 @@ def build():
     if ARCH == "arm64e":
         fileset_provider(XNU)
         fileset_memory(XNU)
+    board_exports(XNU)
     # Compile Apple DMA bootstrap only when the selected board declares that hardware.
     pmap = XNU / "osfmk/arm/pmap/pmap.c"
     replace(pmap, "#include <arm64/ppl/sart.h>\n#include <arm64/ppl/uat.h>",
@@ -278,7 +302,8 @@ def build():
     run(["git", "diff", "--", "pexpert", "osfmk/arm64/proc_reg.h", "osfmk/arm64/start.s",
          "bsd/sys/make_symbol_aliasing.sh", "EXTERNAL_HEADERS/CoreEntitlements",
          "bsd/net/necp_client.c", "bsd/kern/kern_exec.c", "osfmk", "config/MASTER",
-         "iokit/KernelConfigTables.cpp", "libkern/c++/OSKext.cpp"],
+         "iokit/KernelConfigTables.cpp", "libkern/c++/OSKext.cpp", "config/Private.arm64.exports",
+         "makedefs/MakeInc.def"],
         cwd=XNU, log="xnu-source.diff.txt")
     iphone_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).stdout.strip()
     env = os.environ | {"XNU_AVAILABILITY_PL": str(SDK / "usr/local/libexec/availability.pl")}
