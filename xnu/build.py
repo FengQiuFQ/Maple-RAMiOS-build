@@ -95,6 +95,8 @@ def build():
     machine_config = XNU / "config/MASTER.arm64.plq110_cpu0"
     machine_config.write_text("# ARM_EXTRAS_BASE = [ nos_arm_asm ]\n" + (XNU / "config/MASTER.arm64").read_text())
     shutil.copy2(machine_config, OUT)
+    tunables = DEPS / "UniXNU/patches/xnu/apple-only-cpu-tunables.patch"
+    run(["git", "apply", tunables], cwd=XNU, log="apple-only-cpu-tunables.log")
 
     platform = DEPS / "libplatform"
     shutil.copytree(platform / "include", SDK / "usr/local/include", dirs_exist_ok=True)
@@ -116,6 +118,8 @@ def build():
     replace(XNU / "bsd/sys/make_symbol_aliasing.sh",
             'AVAILABILITY_PL="${SDKROOT}/${DRIVERKITROOT}/usr/local/libexec/availability.pl"',
             'AVAILABILITY_PL="${XNU_AVAILABILITY_PL}"')
+    run(["git", "diff", "--", "pexpert", "osfmk/arm64/proc_reg.h", "osfmk/arm64/start.s",
+         "bsd/sys/make_symbol_aliasing.sh"], cwd=XNU, log="xnu-source.diff.txt")
     iphone_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).stdout.strip()
     env = os.environ | {"XNU_AVAILABILITY_PL": str(SDK / "usr/local/libexec/availability.pl")}
     common = ["SDKROOT=iphoneos", "SDKVERSION=18.0", "ARCH_CONFIGS=ARM64",
@@ -185,28 +189,17 @@ def build():
 
     for component, name in (("pexpert", "pe_init.o"), ("osfmk", "arm_init.o"), ("osfmk", "start.o")):
         directory = kernel_obj / component / "DEVELOPMENT"
-        result = run(["make", name, *component_args[component]], cwd=directory, env=env,
-                     log=name + ".log", required=False)
-        if result.returncode == 0:
-            shutil.copy2(directory / name, OUT / name)
-            REPORT["objects"][name] = audit(OUT / name)
-        else:
-            REPORT["objects"][name] = {"status": "compile failed", "exit_code": result.returncode,
-                                      "log": name + ".log"}
+        run(["make", name, *component_args[component]], cwd=directory, env=env, log=name + ".log")
+        shutil.copy2(directory / name, OUT / name)
+        REPORT["objects"][name] = audit(OUT / name)
 
-    members = [OUT / name for name, item in REPORT["objects"].items() if item.get("kind") == "MH_OBJECT"]
+    members = [OUT / name for name in REPORT["objects"]]
     partial = OUT / "plq110-cpu0-platform.partial.o"
-    result = run(["xcrun", "ld", "-r", "-arch", "arm64e", "-platform_version", "ios", "18.0", "18.5",
-                  "-o", partial, *members], log="partial-link.log", required=False)
-    if result.returncode == 0:
-        REPORT["partial_link"] = audit(partial) | {"purpose": "relocatable partial link; unresolved symbols retained",
-                                                   "members": [path.name for path in members]}
-    else:
-        REPORT["partial_link"] = {"status": "link failed", "exit_code": result.returncode,
-                                  "log": "partial-link.log"}
-    run(["git", "diff", "--", "pexpert", "osfmk/arm64/proc_reg.h", "bsd/sys/make_symbol_aliasing.sh"],
-        cwd=XNU, log="xnu-source.diff.txt")
-    REPORT["status"] = "component objects and archives built"
+    run(["xcrun", "ld", "-r", "-arch", "arm64e", "-platform_version", "ios", "18.0", "18.5",
+         "-o", partial, *members], log="partial-link.log")
+    REPORT["partial_link"] = audit(partial) | {"purpose": "relocatable partial link; unresolved symbols retained",
+                                               "members": [path.name for path in members]}
+    REPORT["status"] = "CPU0 objects including start.o and relocatable platform link built"
 
 
 try:

@@ -8,9 +8,9 @@ The public `macos-156` distribution pairs this exact XNU release with `libplatfo
 
 `PLQ110_CPU0.h` defines a single CPU compilation profile with ARM architectural timer and 64-byte cache-line constants. The original `MASTER.arm64` selects kernel features; its CPU0 copy adds only `ARM_EXTRAS_BASE = [ nos_arm_asm ]` to select the official assembly sources. The two XNU header additions select this profile and the corresponding cache-line constants. Runtime GIC addresses, redistributor stride, PSCI conduit and 19.2 MHz timebase belong to the SM8750 device tree; these component archives contain no compiled board addresses. ArmCpu's upstream SMP and sleep code remains present, and this object build does not validate either path.
 
-The build exports real XNU headers, runs the official `doconf` / `config` tools, compiles `IOPlatformExpert.cpp`, and replays its actual C++ command for unmodified `ArmCpu.cpp` and `ArmDTPlatform.cpp`. It then attempts `pe_init.c`, `arm_init.c` and `start.s` separately, retaining each result and log.
+The build exports XNU headers, runs the official `doconf` / `config` tools, compiles `IOPlatformExpert.cpp`, and replays its actual C++ command for unmodified `ArmCpu.cpp` and `ArmDTPlatform.cpp`. It then compiles `pe_init.c`, `arm_init.c` and `start.s`. The pinned [UniXNU CPU tunables patch](https://github.com/UniXNU/UniXNU/blob/137740473de6ce9026484f69eb3c5d1703cf77ee/patches/xnu/apple-only-cpu-tunables.patch) confines Apple-specific CPU tuning to Apple cores. SM8750 does not use the missing Apple tuning assembly.
 
-Successful objects are passed to `ld -r`. The resulting `plq110-cpu0-platform.partial.o` is a relocatable `MH_OBJECT`, not a kernel executable. The report lists its members and retains its unresolved symbols; a failed partial link has its own status and log.
+All six objects and the `ld -r` link are required for CI success. The resulting `plq110-cpu0-platform.partial.o` is a relocatable `MH_OBJECT`, not a kernel executable. The report lists its members and retains its unresolved symbols.
 
 Apple source objects use XNU's `BUILD_WERROR=0` because Xcode 16.4 reports existing override and unused-variable warnings. The two external components retain `-Wall -Wextra -Werror`; their individual command files list the compatibility warning exceptions.
 
@@ -20,8 +20,8 @@ Artifact `ace6-xnu-11417-cpu0-objects` contains:
 - The separate relocatable partial-link result when the linker accepts the object set.
 - Source pins, licenses, compiler commands, build logs and source adaptation diff.
 - Mach-O architecture / deployment checks, SHA256 values and unresolved-symbol listings.
-- A JSON report that distinguishes successful and failed entry-object attempts.
+- A JSON report of completed objects; a failed compilation stops the build and preserves its log.
 
-These artifacts are component compilation results. Complete XNU linking requires the missing startup-assembly input, the rest of the kernel objects, a PLQ110 machine layer and the kernel support archives. A loadable kernel, kernel collection, boot image, OS image and device validation are later deliverables. Exact verified outputs and the startup-assembly failure are recorded in [RESULTS.md](RESULTS.md).
+Complete XNU linking requires the rest of the kernel objects, a PLQ110 machine layer and the kernel support archives. See [RESULTS.md](RESULTS.md) for the measured build state.
 
 Public board reference: `IssacL04/UniXNU-sm8750-common@669bceeaadc298e085f33d393c941eaca9e2c08c`. Component catalog reference: `UniXNU/UniXNU@137740473de6ce9026484f69eb3c5d1703cf77ee`.
