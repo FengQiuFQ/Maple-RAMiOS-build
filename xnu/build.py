@@ -200,6 +200,24 @@ def build():
     REPORT["partial_link"] = audit(partial) | {"purpose": "relocatable partial link; unresolved symbols retained",
                                                "members": [path.name for path in members]}
     REPORT["status"] = "CPU0 objects including start.o and relocatable platform link built"
+    REPORT["full_kernel"] = "not linked; official make all log is full-kernel.log"
+    run(["make", "all", *common], cwd=XNU, env=env, log="full-kernel.log")
+    kernels = [path for path in (BUILD / "sym").rglob("mach_kernel*") if path.is_file()]
+    REPORT["kernel_candidates"] = []
+    for path in kernels:
+        data = path.read_bytes()
+        if len(data) < 32 or struct.unpack_from("<I", data)[0] != 0xFEEDFACF:
+            continue
+        kind = struct.unpack_from("<I", data, 12)[0]
+        if kind != 2:
+            continue
+        output = OUT / path.name
+        shutil.copy2(path, output)
+        REPORT["kernel_candidates"].append({"name": output.name, "kind": "MH_EXECUTE",
+            "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    assert REPORT["kernel_candidates"], "make all produced no MH_EXECUTE mach_kernel"
+    REPORT["full_kernel"] = "linked by official make all target"
+    REPORT["status"] = "complete CPU0 XNU executable linked; hardware not tested"
 
 
 try:

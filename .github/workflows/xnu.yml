@@ -1,4 +1,4 @@
-name: Ace 6 XNU CPU0 objects
+name: Ace 6 XNU CPU0 complete build
 on:
   workflow_dispatch:
   push:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Compile pinned public XNU and platform components
+      - name: Compile pinned public XNU and link complete CPU0 kernel
         run: python3 xnu/build.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
