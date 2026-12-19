@@ -50,7 +50,7 @@ assert struct.unpack_from("<QQ", shim, 8) == (0xA7100000, len(shim) + 0x300000)
 fd = Path("out/ace6-12g-xnu.fd")
 data = fd.read_bytes()
 assert data[-64:] == b"\xff" * 64
-fd.write_bytes(data[:-64] + b"AC6XNU06" + data[-56:])
+fd.write_bytes(data[:-64] + b"AC6XNU07" + data[-56:])
 PY
 cd out
 llvm-readobj --file-headers loader-candidate.efi > pe.txt
