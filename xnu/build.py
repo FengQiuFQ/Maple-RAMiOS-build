@@ -95,7 +95,12 @@ def build():
     replace(XNU / "osfmk/arm64/proc_reg.h", "#elif defined (VMAPPLE)\n",
             "#elif defined (PLQ110_CPU0)\n#define MMU_I_CLINE 6\n#define MMU_CLINE 6\n\n#elif defined (VMAPPLE)\n")
     machine_config = XNU / "config/MASTER.arm64.plq110_cpu0"
-    machine_config.write_text("# ARM_EXTRAS_BASE = [ nos_arm_asm ]\n" + (XNU / "config/MASTER.arm64").read_text())
+    machine_config.write_text("# ARM_EXTRAS_BASE = [ nos_arm_asm nos_arm_pmap ]\n" + (XNU / "config/MASTER.arm64").read_text())
+    replace(machine_config,
+            "#if SOC_IS_VIRTUALIZED\n#  CPU_COUNTERS_BASE = [ ]\n#else /*!SOC_IS_VIRTUALIZED*/\n"
+            "#  CPU_COUNTERS_BASE = [ config_cpu_counters config_pervasive_cpi config_pervasive_energy ]\n"
+            "#endif /*SOC_IS_VIRTUALIZED*/",
+            "#  CPU_COUNTERS_BASE = [ ]")
     shutil.copy2(machine_config, OUT)
     for name in ("apple-only-cpu-tunables", "public-entitlements-header",
                  "public-entitlements-v2-header", "apple-only-core-type",
