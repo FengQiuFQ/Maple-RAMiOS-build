@@ -14,8 +14,28 @@ cp upstream/LICENSE out/licenses/PLQ110.txt
 cp upstream/hackios-xnu-kernel/LICENSE out/licenses/kernel.txt
 cp README.md out/
 echo "$pin" > out/upstream.txt
+python3 -B slot-source.py "$dir" "$dir"
+aarch64-linux-gnu-gcc -Os -static -s -Wall -Wextra -I "$dir" slots.c -o out/ace6-slots
+python3 -B stage.py "$dir"
+clang --target=aarch64-unknown-windows -ffreestanding -fno-builtin -fno-stack-protector \
+    -fshort-wchar -mgeneral-regs-only -ffunction-sections -fdata-sections -O1 \
+    -Wall -Wextra -Wno-unused-parameter -DDIRECT_PHONE_PLAT -DLOADER_VERSION='"plq110-slot"' \
+    -I "$dir" -c handoff.c -o "$dir/handoff.obj"
+lld-link /subsystem:efi_application /entry:efi_main /nodefaultlib /opt:ref /timestamp:0 \
+    /out:out/return-a.efi "$dir/handoff.obj"
+cp out/return-a.efi ../diagnostic/ace6Pkg/Diagnostic/
+bash ../diagnostic/build.sh
+cp ../diagnostic/out/ace6-12g-display.fd out/ace6-12g-handoff.fd
+cp ../diagnostic/out/licenses/* out/licenses/
+cp ../diagnostic/out/FVMAIN.Fv.txt out/
+clang --target=aarch64-linux-gnu -c ../diagnostic/deps/mu/BootShim/BootShim.S -o "$dir/shim.o" \
+    -DREQUIRES_KERNEL_HEADER=1 -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000
+llvm-objcopy -O binary "$dir/shim.o" out/BootShim.bin
 cd out
 llvm-readobj --file-headers loader-candidate.efi > pe.txt
 grep 'Machine: IMAGE_FILE_MACHINE_ARM64' pe.txt
 grep 'Subsystem: IMAGE_SUBSYSTEM_EFI_APPLICATION' pe.txt
-sha256sum loader-candidate.efi candidate.json slot_choice.h > SHA256SUMS
+llvm-readobj --file-headers return-a.efi > return-a-pe.txt
+grep 'Subsystem: IMAGE_SUBSYSTEM_EFI_APPLICATION' return-a-pe.txt
+sha256sum loader-candidate.efi candidate.json slot_choice.h ace6-slots return-a.efi \
+    ace6-12g-handoff.fd BootShim.bin > SHA256SUMS

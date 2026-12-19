@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MIT
+// PLQ110 first-stage B menu. The only persistent action selects Android A.
+#define efi_main full_loader_main
+#include "loader.c"
+#undef efi_main
+#include "return-a.h"
+
+static const struct a_profile *const original = (void *)0xa73ff000ULL;
+static struct plq110_ufs_range boot[2];
+
+static int prepare_unit(unsigned index)
+{
+    struct plq110_k90_read_adapter adapter = {plq110_ro_hc_read, &plq_k90_host};
+    struct plq110_gpt_window *w = index ? &plq_k90_lun4_win : &plq_k90_lun0_win;
+    struct plq110_k90_gpt_device *d = index ? &plq_k90_slot_devices.unit4 : &plq_k90_slot_devices.unit0;
+    uint64_t blocks = index ? plq_k90_lun4_ctx.blocks : plq_k90_host.capacity_blocks;
+    if (!plq110_gpt_parse_window(index ? plq110_k90_lun4_read_block : plq110_k90_read_gpt_block,
+            index ? (void *)&plq_k90_lun4_ctx : (void *)&adapter, index * 4, blocks,
+            plq_k90_slot_scratch, w, index ? &boot[0] : NULL, index ? &boot[1] : NULL))
+        return -1;
+    struct plq110_ufs_range unit = {0, blocks};
+    plq110_k90_init_ro_dev(&d->base, index + 1, unit, false,
+        index ? plq110_k90_lun4_read : plq110_ro_hc_read,
+        index ? (void *)&plq_k90_lun4_ctx : (void *)&plq_k90_host);
+    d->host = &plq_k90_host;
+    d->window = w;
+    d->base.media.read_only = 0;
+    d->base.io.write_blocks = plq110_k90_gpt_write_blocks;
+    d->base.io.flush_blocks = plq110_k90_gpt_flush;
+    if (index) plq_k90_unit4_bio = &d->base.io;
+    else plq_k90_unit0_bio = &d->base.io;
+    return prepare_android_a(original, index * 4, plq_k90_slot_scratch[0], plq_k90_slot_scratch[2]);
+}
+
+static int discover(void)
+{
+    uint32_t lun;
+    if (!plq_k90_storage_start() || !plq110_ro_hc_boot_lun_get(&plq_k90_host, &lun) || lun != 2)
+        return 0;
+    plq_k90_lun4_ctx.host = &plq_k90_host;
+    if (!plq110_ro_hc_capacity_lun(&plq_k90_host, 4, &plq_k90_lun4_ctx.blocks) ||
+        prepare_unit(0) < 0 || prepare_unit(1) < 0) return 0;
+    int found[2];
+    for (unsigned i = 0; i < 2; i++) {
+        if (boot[i].blocks != (96u << 20) / PLQ110_UFS_BLOCK_BYTES ||
+            !plq110_k90_lun4_read(&plq_k90_lun4_ctx, boot[i].start, 2, ufs_buffer) ||
+            memcmp(ufs_buffer, "ANDROID!", 8) || plq_gpt_u32(ufs_buffer + 40) != 4) return 0;
+        found[i] = boot_image_is_loader(ufs_buffer, SLOT_HEAD_BYTES);
+    }
+    slot_choose(found[0], found[1], &loader_slot, &android_slot);
+    return loader_slot == 'b' && android_slot == 'a';
+}
+
+static int restore_unit(unsigned index)
+{
+    int changed = prepare_unit(index);
+    if (changed <= 0) return changed == 0;
+    efi_block_io *bio = index ? plq_k90_unit4_bio : plq_k90_unit0_bio;
+    const struct plq110_gpt_window *w = index ? &plq_k90_lun4_win : &plq_k90_lun0_win;
+    memcpy(ufs_buffer, plq_k90_slot_scratch[2], w->entry_blocks * PLQ110_UFS_BLOCK_BYTES);
+    return gpt_write_slot_entries(bio, plq_k90_slot_scratch[0], w->entry_blocks,
+               w->backup_entries_lba, original->entries_crc[index]) &&
+           !EFI_ERROR(bio->flush_blocks(bio)) && prepare_unit(index) == 0;
+}
+
+static void note(int y, const char *s)
+{
+    ui_fill(0, y, SCREEN.width, 60, UI_BG);
+    ui_draw_menu_note(s, y);
+    clean_dcache(SCREEN.base + y * SCREEN.stride, SCREEN.base + (y + 60) * SCREEN.stride);
+}
+
+efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
+{
+    static const efi_guid gop_guid = EFI_GOP_GUID;
+    ST = st;
+    BS = st->bs;
+    IMAGE = image;
+    PLAT = &platform_annibale;
+    screen_quiet = 1;
+    if (EFI_ERROR(BS->locate_protocol(&gop_guid, NULL, (void **)&GOP))) return EFI_ERROR_BIT | 14;
+    SCREEN.base = GOP->mode->fb_base;
+    SCREEN.width = GOP->mode->info->width;
+    SCREEN.height = GOP->mode->info->height;
+    SCREEN.stride = GOP->mode->info->pixels_per_scanline * 4;
+    ui_fill(0, 0, SCREEN.width, SCREEN.height, UI_BG);
+    ui_draw_text_ex(96, 380, "MAPLE / ACE 6", 4, 32, UI_WHITE, UI_BG, 0, 1);
+    clean_dcache(SCREEN.base, SCREEN.base + SCREEN.height * SCREEN.stride);
+    note(600, "Reading UFS boot slots");
+    if (!discover()) {
+        note(600, "UFS / slot profile mismatch");
+        ui_log();
+        for (;;) __asm__ volatile("wfe");
+    }
+    note(600, "PLQ110   /   Loader B   /   Android A   /   Boot LUN 2");
+    note(840, "Power   /   Return to Android A");
+    note(920, "Volume   /   Show firmware memory");
+    note(1140, "Automatic Android return in 10 s");
+    struct spmi_btn_ctx keys;
+    spmi_buttons_init(&keys);
+    uint64_t start = ui_now(), freq = ui_freq(), last = start;
+    while (ui_now() - start < 10 * freq) {
+        if (ui_now() - last < freq / 100) continue;
+        last = ui_now();
+        uint8_t rt;
+        int volume = 0;
+        if (keys.pon_ch >= 0 && spmi_obsrv_read(keys.pon_ch, 0x10, &rt, 1)) {
+            if (spmi_btn_edge(&keys.pwr, !!(rt & 0x80u))) break;
+            volume = spmi_btn_edge(&keys.vol_up, !!(rt & 0x40u));
+        }
+        if (keys.pin_ch >= 0 && spmi_obsrv_read(keys.pin_ch, 0x10, &rt, 1))
+            volume |= spmi_btn_edge(&keys.vol_down, !(rt & 1u));
+        if (volume) {
+            static uint8_t map[65536];
+            uint64_t size = sizeof(map), key, stride, pages = 0;
+            uint32_t version, mark = log_len;
+            if (EFI_ERROR(BS->get_memory_map(&size, map, &key, &stride, &version))) continue;
+            for (uint64_t n = 0; n < size; n += stride) {
+                efi_memory_descriptor *d = (void *)(map + n);
+                if (d->type == EfiConventionalMemory) pages += d->pages;
+            }
+            print("EL%d    GOP %dx%d    EFI free %d MiB", READ_SYSREG(CurrentEL) >> 2,
+                  (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, pages >> 8);
+            log_buf[log_len] = 0;
+            note(1320, log_buf + mark);
+            log_len = mark;
+        }
+    }
+    note(1140, "Restoring Android A");
+    if (restore_unit(1) && restore_unit(0) && plq110_ro_hc_boot_lun_set(&plq_k90_host, 1))
+        reboot();
+    note(1140, "Android handoff failed");
+    for (;;) __asm__ volatile("wfe");
+}

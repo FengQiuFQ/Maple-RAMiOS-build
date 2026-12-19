@@ -14,10 +14,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Build pinned PLQ110 resident EFI application
+      - name: Build pinned loader, Android reader and PLQ110 handoff FD
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 llvm-18 lld-18
+          sudo apt-get install -y --no-install-recommends clang-18 llvm-18 lld-18 nasm uuid-dev build-essential gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           bash resident/build.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
