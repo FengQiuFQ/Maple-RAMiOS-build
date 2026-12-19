@@ -70,8 +70,10 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   // Keep the full DRAM window and the same L2 offset with 16 KiB pages.
   Address = ACE6_KERNEL_BASE + (Kernel.Base & (SIZE_32MB - 1));
   Entry = Address + (Kernel.Entry - Kernel.Base);
-  PlaceImage (Address, &Kernel, TreeBytes, 0, TrustBytes, 0, 0, &Layout);
-  ZeroMem ((VOID *)(UINTN)Address, Layout.Used);
+  // RELEASE XNU maps the original TrustCache as EXTRADATA below segLOWEST.
+  PlaceImage (Address, &Kernel, TreeBytes, 0, 0, 0, 0, &Layout);
+  Layout.TrustCache = Address - ALIGN_VALUE (TrustBytes, SIZE_16KB);
+  ZeroMem ((VOID *)(UINTN)Layout.TrustCache, Address + Layout.Used - Layout.TrustCache);
   for (UINTN I = 0; I < Kernel.Count; ++I) {
     CONST SEGMENT *S = &Kernel.Segments[I];
     CopyMem ((VOID *)(UINTN)(Address + (S->Address - Kernel.Base)), Source + S->FileOffset, S->FileSize);
@@ -108,7 +110,8 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   if (EFI_ERROR (Status)) return Status;
   // The low bridge still fetches instructions from DRAM after SCTLR_EL1 changes.
   DarwinFlush ((UINTN)DarwinEnter, (UINTN)DarwinEnterEnd - (UINTN)DarwinEnter);
-  DarwinEnter (Layout.Args, Entry, Address, Layout.Used, Args->Video[0], Args->Video[2] * Args->Video[4]);
+  DarwinEnter (Layout.Args, Entry, Layout.TrustCache, Args->TopOfKernelData - Layout.TrustCache,
+               Args->Video[0], Args->Video[2] * Args->Video[4]);
   CpuDeadLoop ();
   return EFI_ABORTED;
 }
