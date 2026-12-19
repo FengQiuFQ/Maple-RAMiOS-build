@@ -37,6 +37,9 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   UINT8 *Source = (VOID *)(UINTN)U64 (Box + 16);
   UINTN Bytes = U32 (Box + 8), TreeBytes = U32 (Tree + 8);
   UINTN TrustBytes = U32 (Box + 24);
+  UINTN FirmwareBytes = U32 (Box + 36), FirmwareAt = 0;
+  UINTN FirmwareOffsets[4], FirmwareLengths[4];
+  STATIC CONST CHAR8 FirmwareNames[4][32] = {"Ace6Gmu", "Ace6Sqe", "Ace6Aqe", "Ace6Zap"};
   UINTN Offset = 0, Ramdisk = MAX_UINTN, Trust = MAX_UINTN, Addon = MAX_UINTN, Policy = MAX_UINTN;
   UINTN Excluded = MAX_UINTN, Capacity = 0, Inputs = MAX_UINTN;
   UINT64 Window = 0;
@@ -51,11 +54,12 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   LAYOUT Layout;
   UINT64 Address, Entry;
 
-  if (CompareMem (Box, "AC6XNU03", 8) || CompareMem (Tree, "AC6TREE1", 8) ||
+  if (CompareMem (Box, "AC6XNU04", 8) || CompareMem (Tree, "AC6TREE1", 8) ||
       TreeBytes > 16384 - 16 || (UINTN)Source < 0xA8000000ULL || (UINTN)Source >= 0xB8000000ULL ||
-      Bytes + TrustBytes > 0xB8000000ULL - (UINTN)Source) return EFI_BAD_BUFFER_SIZE;
+      Bytes + TrustBytes + FirmwareBytes > 0xB8000000ULL - (UINTN)Source) return EFI_BAD_BUFFER_SIZE;
   if (CalculateCrc32 (Source, Bytes) != U32 (Box + 12) ||
       CalculateCrc32 (Source + Bytes, TrustBytes) != U32 (Box + 28) ||
+      CalculateCrc32 (Source + Bytes + TrustBytes, FirmwareBytes) != U32 (Box + 40) ||
       CalculateCrc32 (Tree + 16, TreeBytes) != U32 (Tree + 12)) return EFI_CRC_ERROR;
   Status = ParseKernel (Source, Bytes, &Kernel);
   Stage ("Mach-O", Status);
@@ -66,12 +70,27 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
       !IsZeroBuffer (Tree + 16 + Trust, 16) || !ValidTrustCaches (Source + Bytes, TrustBytes))
     return EFI_COMPROMISED_DATA;
   Stage ("TrustCache", EFI_SUCCESS);
+  for (UINTN I = 0; I < 4; ++I) {
+    UINTN At = U32 (Box + 44 + I * 4);
+    if (At < 36 || At > TreeBytes - 16 || (At & 3) ||
+        CompareMem (Tree + 16 + At - 36, FirmwareNames[I], 32) ||
+        U32 (Tree + 16 + At - 4) != 16 || U64 (Tree + 16 + At) != 0)
+      return EFI_COMPROMISED_DATA;
+    UINT64 Length = U64 (Tree + 16 + At + 8);
+    if (!Length || Length > FirmwareBytes - FirmwareAt) return EFI_COMPROMISED_DATA;
+    FirmwareOffsets[I] = At;
+    FirmwareLengths[I] = (UINTN)Length;
+    FirmwareAt = ALIGN_VALUE (FirmwareAt + Length, SIZE_16KB);
+    if (FirmwareAt > FirmwareBytes) return EFI_COMPROMISED_DATA;
+  }
+  if (FirmwareAt != FirmwareBytes) return EFI_COMPROMISED_DATA;
+  Stage ("Firmware", EFI_SUCCESS);
 
   // Keep the full DRAM window and the same L2 offset with 16 KiB pages.
   Address = ACE6_KERNEL_BASE + (Kernel.Base & (SIZE_32MB - 1));
   Entry = Address + (Kernel.Entry - Kernel.Base);
   // RELEASE XNU maps the original TrustCache as EXTRADATA below segLOWEST.
-  PlaceImage (Address, &Kernel, TreeBytes, 0, 0, 0, 0, &Layout);
+  PlaceImage (Address, &Kernel, TreeBytes, 0, 0, FirmwareBytes, 0, &Layout);
   Layout.TrustCache = Address - ALIGN_VALUE (TrustBytes, SIZE_16KB);
   ZeroMem ((VOID *)(UINTN)Layout.TrustCache, Address + Layout.Used - Layout.TrustCache);
   for (UINTN I = 0; I < Kernel.Count; ++I) {
@@ -93,6 +112,12 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   CopyMem ((VOID *)(UINTN)Layout.TrustCache, Source + Bytes, TrustBytes);
   WriteUnaligned64 ((UINT64 *)(UINTN)(Layout.Tree + Trust), Layout.TrustCache);
   WriteUnaligned64 ((UINT64 *)(UINTN)(Layout.Tree + Trust + 8), TrustBytes);
+  CopyMem ((VOID *)(UINTN)Layout.Addon, Source + Bytes + TrustBytes, FirmwareBytes);
+  FirmwareAt = 0;
+  for (UINTN I = 0; I < 4; ++I) {
+    WriteUnaligned64 ((UINT64 *)(UINTN)(Layout.Tree + FirmwareOffsets[I]), Layout.Addon + FirmwareAt);
+    FirmwareAt = ALIGN_VALUE (FirmwareAt + FirmwareLengths[I], SIZE_16KB);
+  }
   Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
   if (EFI_ERROR (Status)) return Status;
   Status = DarwinBootVideoFromGop (Gop, Args->Video);
