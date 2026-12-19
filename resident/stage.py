@@ -18,8 +18,10 @@ mu = Path("upstream/tools/ace6/mac/local/k90_mu_package.py").read_text()
 claim = mu[mu.index("STATIC EFI_STATUS OsHighWindow (VOID)"):mu.index("STATIC EFI_STATUS OsMapUfs (VOID)")]
 (pkg / "Diagnostic/HighWindow.inc").write_text(claim)
 driver = Path("darwin/DarwinBootPkg/Driver")
-for name in ("Entry.S", "BootArgs.h", "BootVideo.h"):
+for name in ("BootArgs.h", "BootVideo.h"):
     shutil.copyfile(driver / name, pkg / "Diagnostic" / name)
+entry = (driver / "Entry.S").read_text()
+(pkg / "Diagnostic/Entry.S").write_text(entry + "\n.globl DarwinEnterEnd\nDarwinEnterEnd:\n")
 db = (driver / "DarwinBoot.c").read_text()
 def section(start, end):
     first = db.index(start)

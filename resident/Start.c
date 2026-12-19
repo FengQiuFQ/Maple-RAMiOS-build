@@ -16,6 +16,8 @@
 #include "HighWindow.inc"
 
 VOID EFIAPI DarwinEnter (UINT64 Args, UINT64 Entry, UINT64 Pa, UINT64 Size, UINT64 Fb, UINT64 FbBytes);
+VOID EFIAPI DarwinFlush (UINT64 Memory, UINT64 Size);
+extern CONST UINT8 DarwinEnterEnd[];
 
 STATIC VOID Stage (CONST CHAR8 *Name, EFI_STATUS Status)
 {
@@ -52,12 +54,12 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
 
   // Keep the full DRAM window and the same L2 offset with 16 KiB pages.
   Address = ACE6_KERNEL_BASE + (Kernel.Base & (SIZE_32MB - 1));
-  Entry = Address + Kernel.Entry - Kernel.Base;
+  Entry = Address + (Kernel.Entry - Kernel.Base);
   PlaceImage (Address, &Kernel, TreeBytes, 0, 0, 0, 0, &Layout);
   ZeroMem ((VOID *)(UINTN)Address, Layout.Used);
   for (UINTN I = 0; I < Kernel.Count; ++I) {
     CONST SEGMENT *S = &Kernel.Segments[I];
-    CopyMem ((VOID *)(UINTN)(Address + S->Address - Kernel.Base), Source + S->FileOffset, S->FileSize);
+    CopyMem ((VOID *)(UINTN)(Address + (S->Address - Kernel.Base)), Source + S->FileOffset, S->FileSize);
   }
   Args = (VOID *)(UINTN)Layout.Args;
   Args->Revision = 2;
@@ -84,6 +86,8 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   if (EFI_ERROR (Status)) return Status;
   Status = gBS->ExitBootServices (Image, Key);
   if (EFI_ERROR (Status)) return Status;
+  // The low bridge still fetches instructions from DRAM after SCTLR_EL1 changes.
+  DarwinFlush ((UINTN)DarwinEnter, (UINTN)DarwinEnterEnd - (UINTN)DarwinEnter);
   DarwinEnter (Layout.Args, Entry, Address, Layout.Used, Args->Video[0], Args->Video[2] * Args->Video[4]);
   CpuDeadLoop ();
   return EFI_ABORTED;
