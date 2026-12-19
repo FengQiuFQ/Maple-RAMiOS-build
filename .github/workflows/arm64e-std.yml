@@ -1,0 +1,31 @@
+name: Official Rust arm64e iOS std
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ace6-xnu]
+    paths: ['arm64e-std/**', '.github/workflows/arm64e-std.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  std:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build official std and panic_unwind only
+        shell: pwsh
+        run: python arm64e-std/build_std.py --out out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: rust-1.94.0-msvc-arm64e-apple-ios-std
+          path: |
+            out/sysroot/
+            out/report.json
+            out/build.log
+          if-no-files-found: error
