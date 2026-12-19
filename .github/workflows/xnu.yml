@@ -1,8 +1,8 @@
-name: Ace 6 XNU CPU0 complete build
+name: PLQ110 A830 kernel objects
 on:
   workflow_dispatch:
   push:
-    branches: [ace6-xnu]
+    branches: [main/ace6-a830]
     paths: ['xnu/**', '.github/workflows/xnu.yml']
 permissions:
   contents: read
@@ -21,12 +21,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Build arm64e CPU0 input for local fileset assembly
+      - name: Build AnnibaleGPU and the PLQ110 pmap object with XNU 11417 recipes
         run: python3 xnu/build.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ace6-xnu-11417-cpu0-${{ matrix.arch }}
+          name: ace6-a830-11417-${{ matrix.arch }}
           path: xnu/out/
           if-no-files-found: error
           retention-days: 7

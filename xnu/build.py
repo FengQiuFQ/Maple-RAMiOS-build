@@ -434,6 +434,29 @@ def build():
     shutil.copy2(osfmk / "assym.s", OUT)
     run(["make", "prng_random.o", *component_args["osfmk"]],
         cwd=osfmk, env=env, log="prng_random.o.log")
+    if ARCH == "arm64e":
+        gpu = ROOT / "a830/build.py"
+        source = BUILD / "a830/source"
+        run([sys.executable, gpu, "prepare", "--archive", DEPS / "annibale-a830.tar.gz",
+             "--source", source], log="a830-prepare.log")
+        (OUT / "licenses/AnnibaleGPU").mkdir(exist_ok=True)
+        for name in ("LICENSE", "LICENSE.APSL", "sources.json"):
+            shutil.copy2(source / name, OUT / "licenses/AnnibaleGPU")
+        run([sys.executable, gpu, "install-pmap", "--source", source, "--xnu", XNU],
+            log="a830-pmap-source.log")
+        pmap_build = run(["make", "pmap.o", *component_args["osfmk"]], cwd=osfmk,
+                         env=env, log="a830-pmap.log", required=False)
+        if pmap_build.returncode == 0:
+            shutil.copy2(osfmk / "pmap.o", OUT)
+            REPORT["objects"]["pmap.o"] = audit(OUT / "pmap.o")
+        REPORT["full_kernel"] = "not requested; A830 object build"
+        run([sys.executable, gpu, "objects", "--source", source,
+             "--c-recipe", osfmk / "prng_random.o.json",
+             "--cxx-recipe", kernel_obj / "iokit" / CONFIG / "IOPlatformExpert.cpo.json",
+             "--out", OUT / "a830"], env=env, log="a830-objects.log")
+        pmap_build.check_returncode()
+        REPORT["status"] = "A830 archive and PLQ110 pmap object built"
+        return
     pthread = BUILD / "pthread"
     run([sys.executable, ROOT / "build-pthread.py", "--source", DEPS / "libpthread",
          "--compat-patch", DEPS / "UniXNU/patches/libpthread/explicit-kernel-address.patch",
