@@ -10,6 +10,9 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include "BootArgs.h"
 #include "BootVideo.h"
+#include "WindowSize.h"
+#define DARWIN_INPUT_COUNT 2
+#define DARWIN_INPUT_RECORD_SIZE 32
 #include "Darwin.inc"
 
 #define ACE6_KERNEL_BASE 0x900000000ULL
@@ -33,6 +36,11 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   UINT8 *Tree = (VOID *)0xA73FB000ULL;
   UINT8 *Source = (VOID *)(UINTN)U64 (Box + 16);
   UINTN Bytes = U32 (Box + 8), TreeBytes = U32 (Tree + 8);
+  UINTN TrustBytes = U32 (Box + 24);
+  UINTN Offset = 0, Ramdisk = MAX_UINTN, Trust = MAX_UINTN, Addon = MAX_UINTN, Policy = MAX_UINTN;
+  UINTN Excluded = MAX_UINTN, Capacity = 0, Inputs = MAX_UINTN;
+  UINT64 Window = 0;
+  BOOLEAN Packed = FALSE;
   STATIC UINT64 Map[8192];
   UINTN MapBytes = sizeof (Map), Key, Stride;
   UINT32 Version;
@@ -43,19 +51,26 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   LAYOUT Layout;
   UINT64 Address, Entry;
 
-  if (CompareMem (Box, "AC6XNU02", 8) || CompareMem (Tree, "AC6TREE1", 8) ||
+  if (CompareMem (Box, "AC6XNU03", 8) || CompareMem (Tree, "AC6TREE1", 8) ||
       TreeBytes > 16384 - 16 || (UINTN)Source < 0xA8000000ULL || (UINTN)Source >= 0xB8000000ULL ||
-      Bytes > 0xB8000000ULL - (UINTN)Source) return EFI_BAD_BUFFER_SIZE;
+      Bytes + TrustBytes > 0xB8000000ULL - (UINTN)Source) return EFI_BAD_BUFFER_SIZE;
   if (CalculateCrc32 (Source, Bytes) != U32 (Box + 12) ||
+      CalculateCrc32 (Source + Bytes, TrustBytes) != U32 (Box + 28) ||
       CalculateCrc32 (Tree + 16, TreeBytes) != U32 (Tree + 12)) return EFI_CRC_ERROR;
   Status = ParseKernel (Source, Bytes, &Kernel);
   Stage ("Mach-O", Status);
   if (EFI_ERROR (Status)) return Status;
+  if (!AdtNode (Tree + 16, TreeBytes, &Offset, 0, 3, &Ramdisk, &Trust, &Addon, &Policy,
+                &Window, &Packed, &Excluded, &Capacity, &Inputs) || Offset != TreeBytes ||
+      Window != ACE6_KERNEL_END - ACE6_KERNEL_BASE || Trust == MAX_UINTN ||
+      !IsZeroBuffer (Tree + 16 + Trust, 16) || !ValidTrustCaches (Source + Bytes, TrustBytes))
+    return EFI_COMPROMISED_DATA;
+  Stage ("TrustCache", EFI_SUCCESS);
 
   // Keep the full DRAM window and the same L2 offset with 16 KiB pages.
   Address = ACE6_KERNEL_BASE + (Kernel.Base & (SIZE_32MB - 1));
   Entry = Address + (Kernel.Entry - Kernel.Base);
-  PlaceImage (Address, &Kernel, TreeBytes, 0, 0, 0, 0, &Layout);
+  PlaceImage (Address, &Kernel, TreeBytes, 0, TrustBytes, 0, 0, &Layout);
   ZeroMem ((VOID *)(UINTN)Address, Layout.Used);
   for (UINTN I = 0; I < Kernel.Count; ++I) {
     CONST SEGMENT *S = &Kernel.Segments[I];
@@ -73,10 +88,15 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   Args->DeviceTreeLength = (UINT32)TreeBytes;
   CopyMem (Args->CommandLine, Box - sizeof (Args->CommandLine), sizeof (Args->CommandLine));
   CopyMem ((VOID *)(UINTN)Layout.Tree, Tree + 16, TreeBytes);
+  CopyMem ((VOID *)(UINTN)Layout.TrustCache, Source + Bytes, TrustBytes);
+  WriteUnaligned64 ((UINT64 *)(UINTN)(Layout.Tree + Trust), Layout.TrustCache);
+  WriteUnaligned64 ((UINT64 *)(UINTN)(Layout.Tree + Trust + 8), TrustBytes);
   Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
   if (EFI_ERROR (Status)) return Status;
   Status = DarwinBootVideoFromGop (Gop, Args->Video);
   if (EFI_ERROR (Status)) return Status;
+  // XNU boot.h: depth in bits 0..7, display scale minus one in bits 16..23.
+  Args->Video[5] |= (UINT64)(U32 (Box + 32) - 1) << 16;
   CHAR8 Line[160];
   UINTN Length = AsciiSPrint (Line, sizeof (Line),
     "\r\nXNU entry %Lx  args %Lx  ADT %Lx  top %Lx\r\n",
