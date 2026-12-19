@@ -36,29 +36,47 @@ def inspect_rlib(path):
     data = path.read_bytes()
     if data[:8] != b"!<arch>\n":
         raise ValueError("expected Rust archive: " + path.name)
-    offset, count = 8, 0
+    offset, count, metadata = 8, 0, []
     while offset < len(data):
         header = data[offset:offset + 60]
         size = int(header[48:58])
         member = data[offset + 60:offset + 60 + size]
         name = header[:16].decode().strip()
         if name.startswith("#1/"):
-            member = member[int(name[3:]):]
+            name_bytes = int(name[3:])
+            name = member[:name_bytes].rstrip(b"\0").decode()
+            member = member[name_bytes:]
         if member[:4] == b"\xcf\xfa\xed\xfe":
             _, cpu, subtype, kind, commands, _, _, _ = struct.unpack_from("<8I", member)
-            if (cpu, subtype, kind) != (0x100000c, 0x80000002, 1):
-                raise ValueError(f"target ABI mismatch in {path.name}: {cpu:#x}/{subtype:#x}/{kind}")
-            cursor = 32
+            cursor, sections, symbols = 32, [], None
             for _ in range(commands):
                 command, length = struct.unpack_from("<II", member, cursor)
+                if command == 0x19:
+                    section_count = struct.unpack_from("<I", member, cursor + 64)[0]
+                    for i in range(section_count):
+                        s = struct.unpack_from("<16s16s2Q8I", member, cursor + 72 + i * 80)
+                        sections.append((s[0].rstrip(b"\0"), s[1].rstrip(b"\0"), s[8], s[7],
+                                         member[s[4]:s[4] + s[3]]))
+                if command == 0x2:
+                    symbols = struct.unpack_from("<I", member, cursor + 12)[0]
                 if command == 0x32:
                     platform, minimum = struct.unpack_from("<II", member, cursor + 8)
                     if (platform, minimum) != (2, 0x120600):
                         raise ValueError(f"iOS deployment target mismatch in {path.name}")
                 cursor += length
-            count += 1
+            metadata_only = (name == "lib.rmeta" and (cpu, subtype, kind) == (0x100000c, 2, 1)
+                and symbols == 0 and len(sections) == 1
+                and sections[0][:4] == (b".rmeta", b"__DWARF", 0x02000000, 0)
+                and sections[0][4].startswith(b"rust\x00\x00\x00\n"))
+            if metadata_only:
+                metadata.append({"member": name, "cpu_subtype": "0x2", "section": "__DWARF,.rmeta",
+                                 "symbols": 0, "relocations": 0, "bytes": len(member)})
+            else:
+                if (cpu, subtype, kind) != (0x100000c, 0x80000002, 1):
+                    raise ValueError(f"target ABI mismatch in {path.name}/{name}: {cpu:#x}/{subtype:#x}/{kind}")
+                count += 1
         offset += 60 + size + (size & 1)
-    return count
+    return {"native_arm64e_objects": count, "rust_metadata_members": metadata}
 
 
 def main():
@@ -84,6 +102,9 @@ def main():
         if source["xz_hash"] != SRC_SHA256:
             raise ValueError("official rust-src differs from the pinned compiler source")
         report["rust_src"] = {"url": source["xz_url"], "sha256": source["xz_hash"]}
+        source_lock = sysroot / "lib/rustlib/src/rust/library/Cargo.lock"
+        report["std_source_lock_sha256"] = sha256(source_lock)
+        report["input_sha256"] = {name: sha256(HERE / name) for name in ("Cargo.toml", "src/lib.rs")}
         env = dict(os.environ, RUSTC_BOOTSTRAP="1", IPHONEOS_DEPLOYMENT_TARGET="18.6", CARGO_INCREMENTAL="0")
         for name in ("SDKROOT", "DEVELOPER_DIR", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
             env.pop(name, None)
@@ -99,7 +120,7 @@ def main():
                 continue
             record = {"bytes": path.stat().st_size, "sha256": sha256(path)}
             if path.suffix == ".rlib":
-                record["native_arm64e_objects"] = inspect_rlib(path)
+                record.update(inspect_rlib(path))
             shutil.copy2(path, destination / path.name)
             files[path.name] = record
         for prefix in ("libstd-", "libcore-", "liballoc-", "libpanic_unwind-", "libunwind-", "libcompiler_builtins-"):
