@@ -90,6 +90,49 @@ source_corecrypto14_bootstrap(void)
     guard = "#if defined(XNU_SOURCE_CORECRYPTO14)"
     assert text.count(guard) == 2
     kext.write_text(text.replace(guard, "#if defined(ARM64_BOARD_CONFIG_PLQ110_CPU0)"))
+    # D74AP's void initializer ends in an unlock, not a kern_return_t.
+    # Preserve the MAC framework's actual registration result and require the
+    # original interface, static policy and handle before reporting success.
+    mac = xnu / "security/mac_base.c"
+    signature = ("int\nmac_policy_register(struct mac_policy_conf *mpc, mac_policy_handle_t *handlep,\n"
+                 "    void *xd)\n{")
+    replace(mac, signature, """#include <libkern/amfi/amfi.h>
+
+SECURITY_READ_ONLY_LATE(static int) plq110_amfi_result = ENOENT;
+int plq110_amfi_registration_status(void);
+
+int
+plq110_amfi_registration_status(void)
+{
+	if (plq110_amfi_result == 0 && amfi == NULL) {
+		return ENXIO;
+	}
+	return plq110_amfi_result;
+}
+
+static int
+mac_policy_register_impl(struct mac_policy_conf *mpc, mac_policy_handle_t *handlep, void *xd);
+
+""" + signature + """
+	int error = mac_policy_register_impl(mpc, handlep, xd);
+	if (!mac_late && strcmp(mpc->mpc_name, "AMFI") == 0) {
+		plq110_amfi_result = error;
+		if (!error && (mac_get_mpc(*handlep) != mpc ||
+		    !(mpc->mpc_runtime_flags & MPC_RUNTIME_FLAG_REGISTERED))) {
+			panic("AMFI policy registration did not publish its handle");
+		}
+	}
+	return error;
+}
+
+static int
+mac_policy_register_impl(struct mac_policy_conf *mpc, mac_policy_handle_t *handlep, void *xd)
+{""")
+    replace(kext, 'extern "C" int mac_late;',
+            'extern "C" int mac_late;\nextern "C" int plq110_amfi_registration_status(void);')
+    replace(kext, '\t\tresult = (int)x0;',
+            '\t\tresult = strcmp(getIdentifierCString(), "com.apple.driver.AppleMobileFileIntegrity") == 0\n'
+            '\t\t    ? plq110_amfi_registration_status() : (int)x0;')
 
 
 def cpu0_pac(xnu):
@@ -332,7 +375,7 @@ def build():
     run(["git", "diff", "--", "pexpert", "osfmk/arm64/proc_reg.h", "osfmk/arm64/start.s",
          "bsd/sys/make_symbol_aliasing.sh", "EXTERNAL_HEADERS/CoreEntitlements",
          "bsd/net/necp_client.c", "bsd/kern/kern_exec.c", "osfmk", "config/MASTER",
-         "iokit/KernelConfigTables.cpp", "libkern/c++/OSKext.cpp", "config/Private.arm64.exports",
+         "iokit/KernelConfigTables.cpp", "libkern/c++/OSKext.cpp", "security/mac_base.c", "config/Private.arm64.exports",
          "makedefs/MakeInc.def"],
         cwd=XNU, log="xnu-source.diff.txt")
     iphone_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).stdout.strip()
