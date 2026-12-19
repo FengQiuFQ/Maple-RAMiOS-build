@@ -1,0 +1,22 @@
+{
+  "artifact_run": 50472900409,
+  "public_builder_commit": "c6acb9a786422d9d38771d65db419fcf32a1373a",
+  "pins": {
+    "native_metal": {
+      "repo": "UniXNU/NativeMetal",
+      "commit": "ed1ac63e1560812135eeaf1ef1be6c9f80560351"
+    },
+    "elden": {
+      "repo": "Thxsry/unixnu-elden",
+      "commit": "dc8756a7057618a7da4c5b40a4dac31a09c6be9b"
+    },
+    "mesa": {
+      "repo": "chaotic-cx/mesa-mirror",
+      "commit": "85fda3b36405bcaea8bffc64aa4f2651dc90770d"
+    }
+  },
+  "cabi_headers": {
+    "air_to_nir_cabi.h": "ebe0c7eef95432f2c31accef2e6eb7ff42aea666aa831471ffe876ecafc757e8",
+    "air_cache_cabi.h": "628dff5ba709ba9ac4b77ca4cd9e3d424f8b4d58a3c1ef31b8cde54ffdbcd226"
+  }
+}
