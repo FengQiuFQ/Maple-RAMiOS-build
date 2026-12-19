@@ -20,9 +20,10 @@ jobs:
       - name: Install public build tools
         run: |
           brew install bison flex ninja pkgconf libarchive libxml2 zstd
-          python -m pip install meson==1.8.3 mako==1.3.10 PyYAML==6.0.2
+          python -m pip install meson==1.8.3 mako==1.3.10 PyYAML==6.0.2 packaging==25.0
       - name: Build A830 compiler, decode simulation and iOS static libraries
         run: |
+          set -o pipefail
           export PATH="$(brew --prefix bison)/bin:$PATH"
           export PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig:$(brew --prefix libxml2)/lib/pkgconfig"
           python gen8/build-public.py build --root "$RUNNER_TEMP/a830" 2>&1 | tee gen8-build.txt
