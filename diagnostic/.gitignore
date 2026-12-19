@@ -1,0 +1,6 @@
+deps/
+Build/
+Conf/
+out/
+ace6Pkg/Include/
+__pycache__/

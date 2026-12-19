@@ -1,0 +1,28 @@
+name: Ace 6 display diagnostic FD
+on:
+  workflow_dispatch:
+  push:
+    branches: [ace6-fd, main]
+    paths: ['diagnostic/**', '.github/workflows/diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  display-fd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 llvm-18 lld-18 nasm uuid-dev build-essential
+      - name: Build independent display firmware
+        run: bash diagnostic/build.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ace6-12g-display-fd
+          path: diagnostic/out/
+          if-no-files-found: error
+          retention-days: 7
