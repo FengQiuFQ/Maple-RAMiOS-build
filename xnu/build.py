@@ -129,7 +129,7 @@ def build():
               "MACHINE_FLAGS_ARM64_PLQ110_CPU0=-DARM64_BOARD_CONFIG_PLQ110_CPU0 -march=armv8.3-a",
               "KERNEL_CONFIGS=DEVELOPMENT", "ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e",
               "RC_ProjectSourceVersion=11417.140.69", "RC_DARWIN_KERNEL_VERSION=24.6.0",
-              "EXTRA_CFLAGS=-DIMAGE4_STRIP_AVAILABILITY=1",
+              "CFLAGS_EXTRA=-DIMAGE4_STRIP_AVAILABILITY=1",
               "BUILD_LTO=0", "BUILD_WERROR=0", "MAKEJOBS=-j3", "OBJROOT=" + str(OBJ),
               "SYMROOT=" + str(BUILD / "sym"), "DSTROOT=" + str(SDK),
               "INCFLAGS_SDK=-I" + str(SDK / "usr/include") + " -I" + str(SDK / "usr/local/include") + " -I" + str(XNU / "pexpert")
