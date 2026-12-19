@@ -101,7 +101,7 @@ static uint64_t le64(const uint8_t *field)
 static unsigned addressBits(unsigned encoding)
 {
     // ARM SMMU ID2 IAS/OAS/UBS encodings, not a board-selected DMA width.
-    static const unsigned widths[] = {32, 36, 40, 42, 44, 48, 52};
+    static const unsigned widths[] = {32, 36, 40, 42, 44, 48};
     if (encoding >= sizeof(widths) / sizeof(widths[0])) {
         failure("SMMU address width");
     }

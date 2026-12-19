@@ -263,6 +263,27 @@ def export_link_kit(xnu, kernel, sdk):
                               "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
 
 
+def board_bsd_object(xnu, kernel):
+    """Build the alternative board entry with exactly the BSD kernel recipe."""
+    rec = json.loads((kernel / "bsd/RELEASE/bsd_init.o.json").read_text().strip().rstrip(","))
+    source = xnu / "bsd/kern/bsd_init.c"
+    assert source.samefile(rec["file"])
+    variant = BUILD / "bsd_init.c"
+    shutil.copyfile(source, variant)
+    decl = "extern void bsd_bufferinit(void);"
+    replace(variant, decl, decl + "\nextern void plq110_bsd_start(void);")
+    replace(variant, "\tbsd_bufferinit();\n", "\tbsd_bufferinit();\n\tplq110_bsd_start();\n")
+    obj = OUT / "bsd_init.plq110.o"
+    command = rec["arguments"]
+    command[command.index(rec["file"])] = str(variant)
+    command[command.index("-o") + 1] = str(obj)
+    command += ["-iquote", str(source.parent)]
+    run(command, cwd=rec["directory"], log="bsd_init.plq110.log")
+    undefined = run(["xcrun", "nm", "-uj", obj]).stdout.splitlines()
+    assert undefined.count("_plq110_bsd_start") == 1
+    REPORT["objects"][obj.name] = audit(obj)
+
+
 def build_ufs(kernel, native):
     tool = ROOT / "ufs/build.py"
     source = BUILD / "ufs/source"
@@ -270,10 +291,9 @@ def build_ufs(kernel, native):
         log="ufs-prepare.log")
     for name in source.glob("LICENSE*"):
         shutil.copy2(name, OUT / "licenses" / name.name)
-    objcopy = Path(os.environ["ANDROID_NDK_HOME"]) / "toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-objcopy"
     run([sys.executable, tool, "objects", "--source", source, "--out", OUT / "ufs",
          "--cxx-recipe", kernel / "iokit/RELEASE/IOPlatformExpert.cpo.json",
-         "--kernel", native, "--objcopy", objcopy], log="ufs-objects.log")
+         "--kernel", native], log="ufs-objects.log")
     REPORT["ufs"] = "read-only transport and storage archive; separate from the CPU0 link"
 
 
@@ -603,6 +623,7 @@ def build():
         raise subprocess.CalledProcessError(result.returncode, result.args)
     if ARCH == "arm64e":
         export_link_kit(XNU, kernel_obj, SDK)
+        board_bsd_object(XNU, kernel_obj)
         build_ufs(kernel_obj, OUT / "mach.release.plq110_cpu0.unstripped.noctf")
 
 

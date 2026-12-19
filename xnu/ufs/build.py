@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shlex
 import shutil
 import struct
@@ -126,6 +127,50 @@ def run(command, cwd, log):
     return result.stdout
 
 
+def late_assembly(code, initializer):
+    """Export the compiler's constructor and remove only its automatic pointer."""
+    symbol = '"?' + re.escape(initializer) + '"?'
+    label = re.compile(r'(?m)^[ \t]*' + symbol + r':[ \t]*(?:[#;][^\n]*)?$')
+    if len(label.findall(code)) != 1:
+        raise ValueError(f"Expected one original constructor label: {initializer}")
+    code = label.sub(lambda match: ".globl " + initializer + "\n" + match.group(), code)
+    pointer = re.compile(
+        r'(?m)^[ \t]*\.section[ \t]+__DATA,[ \t]*__mod_init_func,[ \t]*mod_init_funcs[^\n]*\n'
+        r'[ \t]*\.p2align[ \t]+3(?:,[^\n]*)?\n'
+        r'[ \t]*\.quad[ \t]+' + symbol + r'[ \t]*(?:[#;][^\n]*)?\n')
+    if len(pointer.findall(code)) != 1:
+        raise ValueError(f"Expected one automatic constructor pointer: {initializer}")
+    code = pointer.sub("", code)
+    if "__mod_init_func" in code:
+        raise ValueError(f"Automatic constructor section remains: {initializer}")
+    return code
+
+
+def late_object(command, includes, source, target, cwd, out):
+    initializer = "__GLOBAL__sub_I_" + source.name
+    original = macho(target)
+    if "__DATA,__mod_init_func" not in original["sections"] or command.count("-c") != 1:
+        raise ValueError("Expected the real C++ object and one compile action")
+    generate = list(command)
+    generate[generate.index("-c")] = "-S"
+    assembly = out / (source.stem + ".s")
+    run([generate[0], *includes, *generate[1:], source, "-o", assembly],
+        cwd, out / (source.stem + "-assembly.log"))
+    late_source = out / (source.stem + ".late.s")
+    late_source.write_text(late_assembly(assembly.read_text(), initializer), encoding="utf-8")
+    late = out / (source.stem + ".late.o")
+    target_flags = [value for value in command if value.startswith(("--target=", "-march=", "-mcpu="))]
+    run([command[0], *target_flags, "-mkernel", "-isysroot", "/", "-x", "assembler", "-c",
+         late_source, "-o", late], cwd, out / (source.stem + "-late.log"))
+    metadata = macho(late)
+    globals_ = run(["xcrun", "nm", "-gUj", late], out, out / (source.stem + "-late-symbols.log"))
+    if "__DATA,__mod_init_func" in metadata["sections"] or initializer not in globals_.splitlines():
+        raise ValueError("Constructor was not retained for explicit late registration")
+    return late, {"input": original, "output": metadata, "symbol": initializer,
+                  "assembly_sha256": digest(assembly), "late_assembly_sha256": digest(late_source),
+                  "method": "original compiler assembly; export constructor and remove its sole initializer pointer"}
+
+
 def macho(path):
     data = path.read_bytes()
     magic, cpu, subtype, kind, count = struct.unpack_from("<5I", data)
@@ -204,19 +249,8 @@ def objects(args):
             report["compiling"] = unit
             run([command[0], *includes, *command[1:], path, "-o", target], cwd, out / (path.stem + ".log"))
             if unit in ("IOBlockStorageDevice.cpp", "KtmUfsBlock.cpp"):
-                original = macho(target)
-                if "__DATA,__mod_init_func" not in original["sections"]:
-                    raise ValueError("Expected the original block-device static constructor section")
-                late = out / (path.stem + ".late.o")
-                initializer = "__GLOBAL__sub_I_" + unit
-                run([args.objcopy, "--remove-section=__DATA,__mod_init_func",
-                     "--globalize-symbol=" + initializer, target, late], out, out / (path.stem + "-late.log"))
-                metadata = macho(late)
-                globals_ = run(["xcrun", "nm", "-gUj", late], out, out / (path.stem + "-late-symbols.log"))
-                if "__DATA,__mod_init_func" in metadata["sections"] or initializer not in globals_.splitlines():
-                    raise ValueError("Block constructor was not retained for explicit late registration")
-                report.setdefault("late_constructors", {})[unit] = {"input": original, "output": metadata, "symbol": initializer}
-                target = late
+                target, metadata = late_object(command, includes, path, target, cwd, out)
+                report.setdefault("late_constructors", {})[unit] = metadata
             report["objects"][unit] = macho(target)
             paths.append(target)
             by_unit[unit] = target
@@ -266,7 +300,6 @@ def main():
     build = commands.add_parser("objects", help="compile with the generated XNU SDK and its real IOKit recipe")
     build.add_argument("--source", type=Path, default=WORK / "prepared")
     build.add_argument("--cxx-recipe", type=Path, required=True, help="IOPlatformExpert.cpo.json from XNU 11417 PLQ110_CPU0")
-    build.add_argument("--objcopy", type=Path, required=True, help="LLVM llvm-objcopy; retains the explicit constructor without auto-init")
     build.add_argument("--out", type=Path, default=WORK / "out")
     build.add_argument("--kernel", type=Path, help="compare imports with this unstripped CPU0 kernel")
     args = parser.parse_args()
