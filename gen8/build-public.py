@@ -280,7 +280,73 @@ def build(root, native):
         (dest / "sha256.json").write_text(json.dumps(records, indent=2) + "\n")
 
 
-def build_air_names(root, native):
+def apply_graphics_air(native):
+    """Port the single-view AIR change to the pre-VA-table Gen8 base."""
+    import textwrap
+    commit = "89b22a0c1d9208bec6c51cf245f6b1e4523195c7"
+    src = Path("cpp/air-to-nir/src")
+    paths = ["cpp/air-to-nir/include/air_to_nir/air_module.hpp",
+             str(src / "air_metadata.cpp"), str(src / "air_to_nir.cpp")]
+    run(["git", "-C", native, "fetch", "--depth=2",
+         "https://github.com/UniXNU/NativeMetal.git", commit])
+    change = subprocess.check_output(["git", "-C", native, "diff", commit + "^", commit, "--", *paths])
+    common, null_cmp = change.split(b"@@ -9660,6 +9709,19 @@")
+    subprocess.run(["git", "-C", native, "apply", "-"], input=common, check=True)
+
+    # This revision has no compute VA table. Take only the SSBO-size lowering
+    # from the final hunk, in the original vertex/fragment pointer switch.
+    case = textwrap.dedent("".join(line[1:] for line in null_cmp.decode().splitlines(True)
+                                   if line.startswith("+")))
+    case = case.replace("if (p.kind == PtrKind::DeviceBuffer) {\n",
+                        "case PtrKind::DeviceBuffer: {\n"
+                        "    if (entry_.stage != AirStage::Vertex && entry_.stage != AirStage::Fragment) {\n"
+                        "        return nullptr;\n    }\n")
+    lowerer = native / paths[2]
+    marker = " " * 28 + "case PtrKind::LocalAlloca:\n" + " " * 28 + "case PtrKind::ConstGlobalData:\n"
+    text = lowerer.read_text()
+    assert text.count(marker) == 1
+    lowerer.write_text(text.replace(marker, textwrap.indent(case, " " * 28) + marker), newline="\n")
+    paths.append(str(src / "air_to_nir_cabi.cpp"))
+    abi = native / paths[-1]
+    rev = "air-to-nir-v10+a830+mesa-" + PINS["mesa"][1]
+    text = abi.read_text()
+    assert text.count(rev) == 1
+    abi.write_text(text.replace(rev, rev + "+vfx-89b22a0c"), newline="\n")
+    digests = [hashlib.sha256((native / path).read_bytes()).hexdigest() for path in paths]
+    assert digests == [
+        "2e0e1d4ee8ccd1f6f99d1a749db122cee9ab40918c311e330172f9a1c5a1bc3e",
+        "ce98241afd867605d6c983c6d8745ea9d84d6493d6500b1d83e1c5a3891ac695",
+        "d88bb01536bd4a64c0ca6a27fd69744cc6ae6bdd879b75e30094289c17e00abb",
+        "fa66811ac7843427d7335338a0b450cd5fd5608470f55772e0603edf4f889597",
+    ], digests
+    return {"commit": commit, "sources": dict(zip(paths, digests)), "compiler": rev + "+vfx-89b22a0c"}
+
+
+def compile_graphics(native, mesa, dest):
+    here = Path(__file__).parent
+    out = dest / "graphics"
+    out.mkdir()
+    run(["xcrun", "--sdk", "iphoneos", "metal", "-target", "air64-apple-ios18.6",
+         "-std=ios-metal2.3", "-c", here / "ssbo-optional.metal", "-o", out / "ssbo-optional.air"])
+    lib = out / "ssbo-optional.metallib"
+    run(["xcrun", "--sdk", "iphoneos", "metallib", out / "ssbo-optional.air", "-o", lib])
+    build = dest.parent / "mesa-host"
+    run(["meson", "setup", build, mesa, *MESA_OPTIONS])
+    disasm = build / "src/freedreno/isa/ir3-disasm"
+    run(["ninja", "-j3", "-C", build, *ARCHIVES, "src/freedreno/isa/ir3-disasm"])
+    exe = dest.parent / "compile-graphics"
+    run(["clang++", *air_flags(native, mesa, build), here / "compile-graphics.cpp",
+         *(native / "cpp/air-to-nir/src" / file for file in AIR_SOURCES),
+         *(build / archive for archive in ARCHIVES), "-lpthread", "-lm", "-lz",
+         *shlex.split(output(["pkg-config", "--libs", "libzstd"])), "-o", exe])
+    run([exe, lib, out], log=out / "compile.log")
+    for stage in ("vertex", "fragment"):
+        code = output([disasm, "-c", "44050000", out / (stage + ".ir3.bin")])
+        (out / (stage + ".ir3.txt")).write_text(code + "\n")
+        assert "end" in code and "???" not in code
+
+
+def build_air_names(root, native, *, graphics=False):
     """Compile the upstream descriptor ABI against the same A830 Mesa backend."""
     commit = "80ef94b38ef25e6c671149c409f5d52013f47aad"
     header = "cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h"
@@ -290,6 +356,7 @@ def build_air_names(root, native):
     change = subprocess.check_output(["git", "-C", native, "diff",
                                       commit + "^", commit, "--", header, source])
     subprocess.run(["git", "-C", native, "apply", "-"], input=change, check=True)
+    port = apply_graphics_air(native) if graphics else None
     dest = root / "out"
     dest.mkdir()
     mesa = checkout(root, "mesa")
@@ -299,6 +366,9 @@ def build_air_names(root, native):
     manifest = {"pins": PINS, "names": commit, "target": "arm64e-apple-ios18.6",
                 "sources": {p: hashlib.sha256((native / p).read_bytes()).hexdigest()
                             for p in (header, source)}}
+    if graphics:
+        manifest["graphics"] = port
+        compile_graphics(native, mesa, dest)
     (dest / "report.json").write_text(json.dumps(manifest, indent=2) + "\n")
     files = {str(p.relative_to(dest)): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in sorted(dest.rglob("*")) if p.is_file()}
@@ -307,15 +377,15 @@ def build_air_names(root, native):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "build", "air-names"])
+    parser.add_argument("action", choices=["prepare", "build", "air-names", "air-vfx"])
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     root = args.root.resolve()
     native = prepare(root)
     if args.action == "build":
         build(root, native)
-    elif args.action == "air-names":
-        build_air_names(root, native)
+    elif args.action in ("air-names", "air-vfx"):
+        build_air_names(root, native, graphics=args.action == "air-vfx")
 
 
 if __name__ == "__main__":
