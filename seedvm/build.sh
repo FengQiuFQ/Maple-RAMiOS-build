@@ -22,7 +22,7 @@ for name in linux busybox apfsprogs linux-apfs-rw; do
     tar -xf "build/$name.tar" --strip-components=1 -C "build/$name"
 done
 make -C build/linux ARCH=x86_64 KCONFIG_ALLCONFIG="$PWD/kernel.config" allnoconfig
-for key in BINFMT_ELF BINFMT_SCRIPT MODULES VIRTIO_BLK SERIAL_8250_CONSOLE FW_CFG_SYSFS FW_CFG_SYSFS_CMDLINE LIBCRC32C ZLIB_INFLATE; do
+for key in BINFMT_ELF BINFMT_SCRIPT MODULES VIRTIO_BLK SERIAL_8250_CONSOLE FW_CFG_SYSFS FW_CFG_SYSFS_CMDLINE LIBCRC32C ZLIB_INFLATE BUFFER_HEAD NLS; do
     grep -qx "CONFIG_$key=y" build/linux/.config
 done
 make -C build/linux ARCH=x86_64 -j"$(nproc)" bzImage modules
