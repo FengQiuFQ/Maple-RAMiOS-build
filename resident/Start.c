@@ -32,6 +32,32 @@ STATIC VOID Stage (CONST CHAR8 *Name, EFI_STATUS Status)
   SerialPortWrite ((UINT8 *)Line, N);
 }
 
+// This memory belongs to the loader, outside the high XNU DRAM window.
+// The 128 MiB pool includes the original 128 KiB playback tail. Recording,
+// sensor RPC, firmware metadata and compute tables each own separate pages.
+STATIC EFI_STATUS ClaimPeripherals (DARWIN_BOOT_ARGS *Args, VOID *Map, UINTN MapBytes, UINTN Stride)
+{
+  CONST UINT64 HeapBytes = 12 * SIZE_1MB;
+  CONST UINT64 Bytes = HeapBytes + SIZE_128MB + SIZE_256KB;
+  for (UINTN At = 0; At < MapBytes; At += Stride) {
+    EFI_MEMORY_DESCRIPTOR *D = (VOID *)((UINT8 *)Map + At);
+    if (D->Type != EfiConventionalMemory || D->PhysicalStart >= 0x100000000ULL) continue;
+    EFI_PHYSICAL_ADDRESS Base = ALIGN_VALUE (D->PhysicalStart, SIZE_4MB);
+    if (Base + Bytes > 0x100000000ULL ||
+        Base + Bytes > D->PhysicalStart + EFI_PAGES_TO_SIZE (D->NumberOfPages)) continue;
+    EFI_STATUS Status = gBS->AllocatePages (AllocateAddress, EfiLoaderData, EFI_SIZE_TO_PAGES (Bytes), &Base);
+    if (EFI_ERROR (Status)) return Status;
+    UINT64 Low = Base + HeapBytes;
+    UINT64 Capture = Low + SIZE_128MB;
+    CHAR8 Tail[192];
+    AsciiSPrint (Tail, sizeof (Tail),
+      " lowdma=0x%Lx lowdma_mb=128 speaker=1 ac6cap=0x%Lx ac6rpc=0x%Lx ac6meta=0x%Lx ac6pt=0x%Lx ac6heap=0x%Lx",
+      Low, Capture, Capture + SIZE_64KB, Capture + 3 * SIZE_64KB, Capture + 7 * SIZE_32KB, Base);
+    return AsciiStrCatS (Args->CommandLine, sizeof (Args->CommandLine), Tail);
+  }
+  return EFI_OUT_OF_RESOURCES;
+}
+
 STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
 {
   CONST UINT8 *Box = (CONST VOID *)0xA73FFFC0ULL;
@@ -40,13 +66,15 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   UINTN Bytes = U32 (Box + 8), TreeBytes = U32 (Tree + 8);
   UINTN TrustBytes = U32 (Box + 24);
   UINTN FirmwareBytes = U32 (Box + 36), FirmwareAt = 0;
-  BOOLEAN HasData = CompareMem (Box, "AC6XNU05", 8) == 0;
+  BOOLEAN Peripherals = CompareMem (Box, "AC6XNU06", 8) == 0;
+  BOOLEAN HasData = Peripherals || CompareMem (Box, "AC6XNU05", 8) == 0;
   UINTN DataBytes = HasData ? U32 (Box + 60) : 0;
   UINTN InputBytes = Bytes + TrustBytes + FirmwareBytes + DataBytes;
   UINTN DataExpanded = 0;
   BOOLEAN DataPacked = FALSE;
-  UINTN FirmwareOffsets[4], FirmwareLengths[4];
-  STATIC CONST CHAR8 FirmwareNames[4][32] = {"Ace6Gmu", "Ace6Sqe", "Ace6Aqe", "Ace6Zap"};
+  UINTN FirmwareOffsets[6], FirmwareLengths[6];
+  UINTN FirmwareCount = Peripherals ? 6 : 4;
+  STATIC CONST CHAR8 FirmwareNames[6][32] = {"Ace6Gmu", "Ace6Sqe", "Ace6Aqe", "Ace6Zap", "Ace6Adsp", "Ace6Sns"};
   UINTN Offset = 0, Ramdisk = MAX_UINTN, Trust = MAX_UINTN, Addon = MAX_UINTN, Policy = MAX_UINTN;
   UINTN Excluded = MAX_UINTN, Capacity = 0, Inputs = MAX_UINTN;
   UINT64 Window = 0;
@@ -83,8 +111,8 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
         !DataPacked) return EFI_COMPROMISED_DATA;
     Stage ("PackedRAMDisk", EFI_SUCCESS);
   }
-  for (UINTN I = 0; I < 4; ++I) {
-    UINTN At = U32 (Box + 44 + I * 4);
+  for (UINTN I = 0; I < FirmwareCount; ++I) {
+    UINTN At = Peripherals ? ReadUnaligned16 ((CONST UINT16 *)(Box + 44 + I * 2)) : U32 (Box + 44 + I * 4);
     if (At < 36 || At > TreeBytes - 16 || (At & 3) ||
         CompareMem (Tree + 16 + At - 36, FirmwareNames[I], 32) ||
         U32 (Tree + 16 + At - 4) != 16 || U64 (Tree + 16 + At) != 0)
@@ -133,7 +161,7 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   }
   CopyMem ((VOID *)(UINTN)Layout.Addon, Source + Bytes + TrustBytes, FirmwareBytes);
   FirmwareAt = 0;
-  for (UINTN I = 0; I < 4; ++I) {
+  for (UINTN I = 0; I < FirmwareCount; ++I) {
     WriteUnaligned64 ((UINT64 *)(UINTN)(Layout.Tree + FirmwareOffsets[I]), Layout.Addon + FirmwareAt);
     FirmwareAt = ALIGN_VALUE (FirmwareAt + FirmwareLengths[I], SIZE_16KB);
   }
@@ -148,6 +176,14 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
     "\r\nXNU entry %Lx  args %Lx  ADT %Lx  top %Lx\r\n",
     Entry, Layout.Args, Layout.Tree, Args->TopOfKernelData);
   SerialPortWrite ((UINT8 *)Line, Length);
+  if (Peripherals) {
+    Status = gBS->GetMemoryMap (&MapBytes, (VOID *)Map, &Key, &Stride, &Version);
+    if (EFI_ERROR (Status)) return Status;
+    Status = ClaimPeripherals (Args, Map, MapBytes, Stride);
+    Stage ("Peripheral DMA", Status);
+    if (EFI_ERROR (Status)) return Status;
+    MapBytes = sizeof (Map);
+  }
   Status = gBS->GetMemoryMap (&MapBytes, (VOID *)Map, &Key, &Stride, &Version);
   if (EFI_ERROR (Status)) return Status;
   Status = gBS->ExitBootServices (Image, Key);
