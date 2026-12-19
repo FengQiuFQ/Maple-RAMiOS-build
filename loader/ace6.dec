@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+[Defines]
+  DEC_SPECIFICATION = 0x00010005
+  PACKAGE_NAME = ace6UsbPkg
+  PACKAGE_GUID = 02610838-496C-4C05-9F51-2B93E4EBF74A
+  PACKAGE_VERSION = 0.1
+[Includes]
+  Include
+[LibraryClasses]
+  PlatformUsbfnLib|Include/Library/PlatformUsbfnLib.h
+[Protocols]
+  gAce6UsbReportProtocolGuid = { 0x7f3cd977, 0xdad6, 0x4cde, { 0xa7, 0x55, 0xb2, 0x42, 0xaf, 0x9e, 0x42, 0xf2 } }
