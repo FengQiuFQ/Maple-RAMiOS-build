@@ -1,0 +1,29 @@
+name: Public Metal offscreen probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [metal-probe]
+    paths: ['metal-probe/**', '.github/workflows/metal-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build iOS arm64, iOS simulator and macOS probes
+        run: bash metal-probe/build.sh
+      - name: Execute iOS 18.5 simulator and macOS Metal validation
+        run: python3 metal-probe/ci-validate.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: metal-probe-ios18-arm64
+          path: metal-probe/out/
+          if-no-files-found: error
+          retention-days: 14
