@@ -46,6 +46,50 @@ def replace(path, old, new):
     path.write_text(text.replace(old, new))
 
 
+def fileset_provider(xnu):
+    # Keep Nuwa's original kmod lookup and shared once-only start. The local
+    # fileset supplies the only provider; this build has no source crypto library.
+    patch = DEPS / "UniXNUNuwa/patches/xnu-11417/source-corecrypto14-bootstrap.patch"
+    run(["git", "apply", patch], cwd=xnu, log="provider.log")
+    random = xnu / "osfmk/prng/prng_random.c"
+    src, tail = random.read_text().split("static void\nsource_corecrypto14_bootstrap(void)")
+    assert "STARTUP(SYSCTL, STARTUP_RANK_LAST, source_corecrypto14_bootstrap);" in tail
+    src = src.replace("#if defined(XNU_SOURCE_CORECRYPTO14)", "#include <libkern/crypto/crypto_internal.h>")
+    src = src.replace("extern struct mach_header_64 _mh_execute_header;\n", "")
+    src = src.replace("extern kern_return_t corecrypto_kext_start(kmod_info_t *, void *);\n", "")
+    random.write_text(src + """void source_corecrypto14_bootstrap(void);
+
+void
+source_corecrypto14_bootstrap(void)
+{
+	kmod_info_t *module = source_corecrypto14_original();
+	if (module == NULL) {
+		panic("PLQ110: missing com.apple.kec.corecrypto in boot collection");
+	}
+	kern_return_t result = source_corecrypto14_start_once(module, NULL);
+	if (result != KERN_SUCCESS || !g_crypto_funcs || !prng_ready) {
+		panic("PLQ110: corecrypto startup %d, KPI %d, PRNG %d",
+		    result, g_crypto_funcs != NULL, prng_ready);
+	}
+	kprintf("PLQ110 CPU0: corecrypto KPI and PRNG active before IOKit\\n");
+}
+""")
+    # Run after all SYSCTL callbacks, not alongside other LAST-rank callbacks.
+    startup = xnu / "osfmk/kern/startup.c"
+    replace(startup, '\tkernel_bootstrap_log("PE_init_iokit");',
+            '\textern void source_corecrypto14_bootstrap(void);\n'
+            '\tsource_corecrypto14_bootstrap();\n\tkernel_bootstrap_log("PE_init_iokit");')
+    kext = xnu / "libkern/c++/OSKext.cpp"
+    replace(kext, "#include <libkern/c++/OSLib.h>",
+            '#include <libkern/c++/OSLib.h>\n'
+            'extern "C" kmod_info_t *source_corecrypto14_original(void);\n'
+            'extern "C" kern_return_t source_corecrypto14_start_once(kmod_info_t *, void *);')
+    replace(kext, "\t\tresult = startfunc(kmod_info, kmodStartData);",
+            "\t\tif (kmod_info == source_corecrypto14_original()) {\n"
+            "\t\t\tresult = source_corecrypto14_start_once(kmod_info, kmodStartData);\n"
+            "\t\t} else {\n\t\t\tresult = startfunc(kmod_info, kmodStartData);\n\t\t}")
+
+
 def audit(path):
     data = path.read_bytes()
     magic, cpu, subtype, kind, count = struct.unpack_from("<5I", data)
@@ -118,6 +162,8 @@ def build():
         run(["git", "apply", patch], cwd=XNU, log=name + ".log")
     run(["git", "apply", ROOT / "early-console.patch"], cwd=XNU, log="early-console.log")
     shutil.copy2(ROOT / "early-console.patch", OUT)
+    if ARCH == "arm64e":
+        fileset_provider(XNU)
     # Compile Apple DMA bootstrap only when the selected board declares that hardware.
     pmap = XNU / "osfmk/arm/pmap/pmap.c"
     replace(pmap, "#include <arm64/ppl/sart.h>\n#include <arm64/ppl/uat.h>",
@@ -199,7 +245,7 @@ def build():
     run(["git", "diff", "--", "pexpert", "osfmk/arm64/proc_reg.h", "osfmk/arm64/start.s",
          "bsd/sys/make_symbol_aliasing.sh", "EXTERNAL_HEADERS/CoreEntitlements",
          "bsd/net/necp_client.c", "bsd/kern/kern_exec.c", "osfmk", "config/MASTER",
-         "iokit/KernelConfigTables.cpp"],
+         "iokit/KernelConfigTables.cpp", "libkern/c++/OSKext.cpp"],
         cwd=XNU, log="xnu-source.diff.txt")
     iphone_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).stdout.strip()
     env = os.environ | {"XNU_AVAILABILITY_PL": str(SDK / "usr/local/libexec/availability.pl")}
@@ -348,7 +394,10 @@ def build():
                 assert (flavor, count) == (6, 68), (path, flavor, count)
                 entry = struct.unpack_from("<Q", data, offset + 16 + 32 * 8)[0]
             offset += size
-        assert 0x80000034 not in commands, "standalone XNU does not process LC_DYLD_CHAINED_FIXUPS"
+        if ARCH == "arm64e":
+            assert 0x80000034 in commands and 0x1e in commands, "fileset requires chained fixups and split seg info"
+        else:
+            assert 0x80000034 not in commands, "standalone XNU does not process LC_DYLD_CHAINED_FIXUPS"
         assert 0xE not in commands, "standalone kernel must not depend on LC_LOAD_DYLINKER"
         assert entry, "standalone kernel must have an ARM64 thread entry"
         undefined = run(["xcrun", "nm", "-u", output], log=output.name + ".undefined.txt").stdout
@@ -356,11 +405,12 @@ def build():
         REPORT["kernel_candidates"].append({"name": output.name, "kind": "MH_EXECUTE",
             "architecture": ARCH, "entry": hex(entry), "undefined_symbols": 0,
             "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-            "load_commands": commands, "standalone_fixup_audit": "no chained fixups or dyld loader"})
+            "load_commands": commands, "use": "fileset input" if ARCH == "arm64e" else "standalone"})
         run(["xcrun", "otool", "-l", output], log=output.name + ".load-commands.txt")
     assert REPORT["kernel_candidates"], "make all produced no MH_EXECUTE mach.development.plq110_cpu0*"
     REPORT["full_kernel"] = "linked by official make all target"
-    REPORT["status"] = "complete CPU0 XNU executable linked; hardware not tested"
+    REPORT["status"] = ("arm64e prelink input; requires local boot collection" if ARCH == "arm64e"
+                        else "complete CPU0 XNU executable linked; hardware not tested")
     if result.returncode:
         REPORT["status"] += "; make all post-link steps failed"
         raise subprocess.CalledProcessError(result.returncode, result.args)

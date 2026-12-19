@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64]
+        arch: [arm64e]
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
       XNU_ARCH: ${{ matrix.arch }}
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Compile pinned public XNU and link complete CPU0 kernel
+      - name: Build arm64e CPU0 input for local fileset assembly
         run: python3 xnu/build.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

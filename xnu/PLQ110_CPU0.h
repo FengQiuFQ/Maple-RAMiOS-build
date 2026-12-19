@@ -7,6 +7,10 @@
 /* Apple reset-vector monitor ABI is absent; ArmCpu uses PSCI. */
 #define NO_MONITOR 1
 #define ARM_ARCH_TIMER 1
+#if defined(__arm64e__)
+/* Select XNU's signed machine state ABI for the fileset link. */
+#define HAS_APPLE_PAC 1
+#endif
 #define MAX_CPUS 1
 #define MAX_CPU_CLUSTERS 1
 #define MAX_L2_CLINE 6

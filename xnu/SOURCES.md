@@ -2,7 +2,9 @@
 
 Run **Ace 6 XNU CPU0 complete build** on `ace6-xnu`, or run `python3 xnu/build.py` on macOS with Xcode 16.4, CMake and Ninja. Source revisions are in [sources.json](sources.json). The workflow records the hosted image, compiler and SDK versions.
 
-The target source is Apple's `xnu-11417.140.69`, serving D74AP iOS 18.6.2 / 22G100. `XNU_ARCH=arm64` currently builds the independent CPU0 entry target. The separate `arm64e` result is retained in run `50472647952`; that configuration lacks the matching PAC/JOP machine interfaces. The plain arm64 target does not establish compatibility with D74AP arm64e userspace. 18.0 is the object deployment minimum. The installed Xcode SDK is a build tool dependency and is not included in artifacts.
+The target source is Apple's `xnu-11417.140.69`, serving D74AP iOS 18.6.2 / 22G100. CI builds the arm64e **input to a local kernel collection**, not a standalone boot image. `XNU_ARCH=arm64` selects the independent CPU0 entry target. The arm64e board macro selects XNU's signed state ABI; native key initialization and context switching on SM8750 are separate runtime work. 18.0 is the object deployment minimum. The installed Xcode SDK is a build tool dependency and is not included in artifacts.
+
+For arm64e, `fileset_provider` uses the pinned Nuwa kmod lookup and one-time start mechanism from `source-corecrypto14-bootstrap.patch`. The original collection member is the only provider. Following the [KTM ordering record](https://github.com/int57214152/UniXNU-ktm/blob/23e6cfef54b63ab0d1eaf2d19ad46ff9aa4483af/docs/crypto-order.md), the kernel invokes its normal start after SYSCTL dispatch and before `PE_init_iokit`. OSKext later uses the same result for that module. Neither the provider binary nor a source crypto library is an input to this public build.
 
 The public `macos-156` distribution pairs this exact XNU release with `libplatform-349.140.6`, `libdispatch-1521.140.2` and `AvailabilityVersions-151`. DriverKit headers are generated from this XNU release's public `.iig` definitions by Xcode's IIG. The complete build additionally imports the five published `EXTERNAL_HEADERS/TrustCache` headers from Apple `xnu-8796.141.3`, pinned separately as `TrustCacheHeaders`; the `11417` source omits that directory. This is a compilation dependency and does not establish runtime ABI compatibility.
 
@@ -18,9 +20,9 @@ All six objects, the `ld -r` link and a complete official `make all` kernel are 
 
 Apple source objects use XNU's `BUILD_WERROR=0` because Xcode 16.4 reports existing override and unused-variable warnings. The two external components retain `-Wall -Wextra -Werror`; their individual command files list the compatibility warning exceptions.
 
-Artifact `ace6-xnu-11417-cpu0-arm64` contains:
+Artifact `ace6-xnu-11417-cpu0-<arch>` contains:
 
-- The linked standalone `mach.development.plq110_cpu0` executable when final linking completes, plus available unstripped executable variants.
+- The linked `mach.development.plq110_cpu0` when final linking completes, plus available unstripped variants.
 - Actual Mach-O `MH_OBJECT` files and the two single-member static archives.
 - The separate relocatable partial-link result when the linker accepts the object set.
 - Source pins, licenses, compiler commands, build logs and source adaptation diff.
@@ -37,7 +39,7 @@ The 4 KiB entry uses Nuwa's exact-version `native-4k-bootstrap-capacity` patch: 
 
 [early-console.patch](early-console.patch) derives the video offsets with `offsetof(boot_args, Video.*)`. The single-CPU target writes a blue marker at cold entry, a magenta marker before enabling the MMU and a green marker through the video console's native mapping. Subsequent text uses XNU's existing console implementation. `assym.s` is retained for inspection of the actual page size and boot-argument offsets. A marker before the MMU write does not establish completion of that write. Console diagnostics use `debug=0x8 -enable_kprintf_spam` in the local loader command line.
 
-The kernel is linked with Apple's official static ARM64 kernel flags. The collector preserves all actual `mach.development.plq110_cpu0*` `MH_EXECUTE` files, including `.unstripped.noctf`, before reporting the final make result. It verifies the architecture, ARM64 thread entry, zero undefined symbols, and absence of `LC_DYLD_CHAINED_FIXUPS` and `LC_LOAD_DYLINKER`, and records the full load commands. `make -k all` retains all encountered compilation errors in one run; failed compilation or post-link processing keeps the CI job failed while preserving any linked executable.
+The collector preserves `mach.development.plq110_cpu0*` executables including `.unstripped.noctf` and checks the architecture, ARM64 thread entry, zero undefined symbols and absence of `LC_LOAD_DYLINKER`. The arm64e prelink input requires `LC_DYLD_CHAINED_FIXUPS` and `LC_SEGMENT_SPLIT_INFO`; the standalone arm64 executable requires no chained fixups. `make -k all` retains compilation diagnostics; failed post-link processing keeps CI failed while preserving linked files.
 
 The pthread provider uses Apple's published `libpthread-536@1ebf56b3a702df53213c2996e5e128a535d2577e`. [build-pthread.py](build-pthread.py) builds its three real kernel C sources against the installed XNU headers, applies the pinned UniXNU `explicit-kernel-address.patch`, and isolates the two known static-link global collisions. A fourth object calls the original `pthread_start` registration at `EARLY_BOOT/SECOND`. The final kernel force-loads the complete archive; the component report does not claim a runtime registration result. XNU's default `-lcc_kext` remains the Apple clang compiler runtime and is distinct from a corecrypto runtime provider.
 
