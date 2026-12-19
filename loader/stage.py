@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Stage only the pinned open V38 DWC3 transport and the existing PLQ110 map."""
+"""Stage the pinned open transport, physical keys and GOP menu on the PLQ110 map."""
 from pathlib import Path
 import re
 import shutil
@@ -22,6 +22,13 @@ shutil.copyfile(root / 'ace6.dec', usb / 'ace6.dec')
 shutil.copyfile(root / 'templates/UsbfnDwc3Dxe.inf', usb / 'Usbfn/UsbfnDwc3Dxe.inf')
 for name in ('UsbRam.c', 'MemorySummary.inc'):
     shutil.copyfile(root / name, usb / 'UsbRam' / name)
+shutil.copyfile(root.parent / 'menu/Menu.inc', usb / 'UsbRam/Menu.inc')
+buttons = (ref / 'input/Ace6Buttons.h').read_text().replace('#include <stdint.h>', '')
+(usb / 'UsbRam/Ace6Buttons.h').write_text(buttons)
+shutil.copyfile(mu / 'Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/Font.h', usb / 'UsbRam/MenuFont.h')
+inf = usb / 'UsbRam/UsbRam.inf'
+inf.write_text(inf.read_text().replace('  TimerLib', '  ResetSystemLib\n  TimerLib')
+               .replace('  MdePkg/MdePkg.dec', '  MdePkg/MdePkg.dec\n  MdeModulePkg/MdeModulePkg.dec'))
 shutil.copyfile(root / 'UsbRamContract.h', usb / 'Include/UsbRamContract.h')
 
 # Microsoft OS 1.0 extended properties: use the public AOSP fastboot WinUSB GUID.
@@ -43,7 +50,7 @@ modules = ('EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf',
            'ace6UsbPkg/Usbfn/UsbfnDwc3Dxe.inf',
            'ace6UsbPkg/UsbRam/UsbRam.inf')
 dsc = (board / 'ace6.dsc').read_text().replace('Build/ace6Pkg', 'Build/ace6UsbPkg')
-dsc = dsc.replace('Maple Ace 6 GOP diagnostic', 'Maple Ace 6 USB RAM Stage1')
+dsc = dsc.replace('Maple Ace 6 GOP diagnostic', 'Maple Ace 6 RAM menu')
 dsc = dsc.replace('  ace6Pkg/Diagnostic/Diagnostic.inf', '')
 dsc += '\n'.join('  ' + path for path in modules) + '\n'
 dsc += '\n[LibraryClasses]\n  PlatformUsbfnLib|ace6UsbPkg/Library/PlatformUsbfnLib/PlatformUsbfnLib.inf\n'

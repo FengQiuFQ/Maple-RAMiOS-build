@@ -41,9 +41,13 @@ STATIC UINTN TxBytes;
 STATIC UINT32 Crc,FinalCrc,CrcTable[256];
 enum { Command,Download,Upload };
 STATIC UINTN Phase;
+STATIC BOOLEAN MenuReady;
+STATIC VOID MenuLog(CONST CHAR8 *Text);
 STATIC VOID Log(CONST CHAR8 *Format,...) {
-  CHAR8 Buffer[256];VA_LIST Args;VA_START(Args,Format);UINTN N=AsciiVSPrint(Buffer,sizeof(Buffer),Format,Args);VA_END(Args);SerialPortWrite((UINT8 *)Buffer,N);
+  CHAR8 Buffer[256];VA_LIST Args;VA_START(Args,Format);UINTN N=AsciiVSPrint(Buffer,sizeof(Buffer),Format,Args);VA_END(Args);
+  if(MenuReady)MenuLog(Buffer);else SerialPortWrite((UINT8 *)Buffer,N);
 }
+#include "Menu.inc"
 STATIC EFI_STATUS Send(CONST VOID *Data,UINTN Bytes) {
   if(TxPending||Bytes>CHUNK)return EFI_NOT_READY;
   CopyMem(Tx,Data,Bytes);TxBytes=Bytes;
@@ -169,27 +173,33 @@ STATIC VOID ReportGate(ACE6_USB_REPORT *R) {
     }
   }
 }
-EFI_STATUS EFIAPI Ace6UsbRamEntry(EFI_HANDLE Image,EFI_SYSTEM_TABLE *System) {
-  (VOID)Image;(VOID)System;ACE6_USB_REPORT *Report=NULL;EFI_STATUS S;
+STATIC EFI_STATUS UsbService(BOOLEAN *Returned) {
+  ACE6_USB_REPORT *Report=NULL;EFI_STATUS S;*Returned=FALSE;
+  Configured=RxPending=TxPending=BlobValid=FALSE;Speed=UsbBusSpeedHigh;
+  Phase=Command;Total=Received=BlobBytes=UploadAt=0;Rx=Tx=Ctrl=NULL;DataBase=0;
   Log("=== MAPLE PLQ110 USB RAM STAGE1; V38 TRANSPORT ===\r\n");
   MemorySummary(Log);
   S=gBS->LocateProtocol(&gAce6UsbReportProtocolGuid,NULL,(VOID **)&Report);
-  if(EFI_ERROR(S)||!Report||Report->Magic!=ACE6_USB_REPORT_MAGIC)goto Halt;ReportGate(Report);
+  if(EFI_ERROR(S))goto Done;
+  if(!Report||Report->Magic!=ACE6_USB_REPORT_MAGIC){S=EFI_PROTOCOL_ERROR;goto Done;}ReportGate(Report);
   S=gBS->LocateProtocol(&gEfiUsbFunctionIoProtocolGuid,NULL,(VOID **)&Usb);
-  if(EFI_ERROR(S)||Report->Gate.code!=UsbGateReady){Log("ACE6 USB BLOCKED; inherited prerequisites or driver init not ready.\r\n");goto Halt;}
-  if(!ClaimWindow()){Log("USB RAM ownership failed.\r\n");goto Halt;}
-  S=Usb->AllocateTransferBuffer(Usb,CHUNK,(VOID **)&Rx);if(EFI_ERROR(S))goto Halt;
-  S=Usb->AllocateTransferBuffer(Usb,CHUNK,(VOID **)&Tx);if(EFI_ERROR(S))goto Halt;
-  S=Usb->AllocateTransferBuffer(Usb,512,(VOID **)&Ctrl);if(EFI_ERROR(S))goto Halt;
+  if(EFI_ERROR(S))goto Done;
+  if(Report->Gate.code!=UsbGateReady){S=EFI_NOT_READY;Log("USB gate is not ready.\r\n");goto Done;}
+  if(!ClaimWindow()){S=EFI_OUT_OF_RESOURCES;goto Done;}
+  S=Usb->AllocateTransferBuffer(Usb,CHUNK,(VOID **)&Rx);if(EFI_ERROR(S))goto Done;
+  S=Usb->AllocateTransferBuffer(Usb,CHUNK,(VOID **)&Tx);if(EFI_ERROR(S))goto Done;
+  S=Usb->AllocateTransferBuffer(Usb,512,(VOID **)&Ctrl);if(EFI_ERROR(S))goto Done;
   ace6_usb_crc_table(CrcTable);
-  S=Usb->StartController(Usb);Log("USB StartController=%r\r\n",S);if(EFI_ERROR(S)){ReportGate(Report);goto Halt;}
+  S=Usb->StartController(Usb);Log("USB StartController=%r\r\n",S);if(EFI_ERROR(S)){ReportGate(Report);goto Done;}
   S=Usb->ConfigureEnableEndpoints(Usb,&Device);Log("USB ConfigureEndpoints=%r\r\n",S);if(EFI_ERROR(S))goto Stop;
   Frequency=GetPerformanceCounterProperties(NULL,NULL);LastActivity=GetPerformanceCounter();
-  UINT64 ServiceStart=LastActivity;UINTN DiagAt=0;STATIC CONST UINT32 DiagSeconds[]={3,10,30};
+  UINT64 ServiceStart=LastActivity,KeyAt=LastActivity;UINTN DiagAt=0;STATIC CONST UINT32 DiagSeconds[]={3,10,30};
   Log("QSCRATCH init=%u writes=%u CLK=%08x->%08x HS=%08x->%08x\r\n",Report->Wrapper.code,Report->Wrapper.writes,Report->Wrapper.before_general,Report->Wrapper.after_general,Report->Wrapper.before_hs,Report->Wrapper.after_hs);
   LinkState("START",Report);
   Log("ACE6 USB RAM SERVICE READY; serial=ACE6RAM01 max=01000000\r\n");
   for(;;){
+    UINT64 Now=GetPerformanceCounter();
+    if(Now-KeyAt>=Frequency/50){UINTN Down;KeyAt=Now;S=MenuKey(&Down);if(EFI_ERROR(S))break;if(Down==1){*Returned=TRUE;S=EFI_SUCCESS;break;}}
     EFI_USBFN_MESSAGE Message=EfiUsbMsgNone;EFI_USBFN_MESSAGE_PAYLOAD Payload;UINTN Size=sizeof(Payload);
     S=Usb->EventHandler(Usb,&Message,&Size,&Payload);if(EFI_ERROR(S)){Log("USB EventHandler=%r\r\n",S);break;}
     if(Message!=EfiUsbMsgNone)LastActivity=GetPerformanceCounter();
@@ -198,7 +208,7 @@ EFI_STATUS EFIAPI Ace6UsbRamEntry(EFI_HANDLE Image,EFI_SYSTEM_TABLE *System) {
     else if(Message==EfiUsbMsgBusEventReset||Message==EfiUsbMsgBusEventDetach){Configured=FALSE;RxPending=FALSE;TxPending=FALSE;BlobValid=FALSE;Phase=Command;Received=0;BlobBytes=0;Log("USB bus reset/detach\r\n");}
     else if(Message==EfiUsbMsgEndpointStatusChangedRx&&Payload.utr.EndpointIndex==1){RxPending=FALSE;
       if(Configured&&Payload.utr.TransferStatus==UsbTransferStatusComplete){
-        if(Payload.utr.Buffer!=Rx||Payload.utr.BytesTransferred>CHUNK){Log("USB RX buffer identity/bounds failed.\r\n");break;}
+        if(Payload.utr.Buffer!=Rx||Payload.utr.BytesTransferred>CHUNK){S=EFI_PROTOCOL_ERROR;Log("USB RX buffer identity/bounds failed.\r\n");break;}
         ReceivedPacket(Payload.utr.BytesTransferred);
       }
       else if(Configured){Phase=Command;BlobValid=FALSE;Reply("FAIL","receive aborted");}
@@ -209,8 +219,29 @@ EFI_STATUS EFIAPI Ace6UsbRamEntry(EFI_HANDLE Image,EFI_SYSTEM_TABLE *System) {
       else Receive();
     }
     if(DiagAt<ARRAY_SIZE(DiagSeconds)&&GetPerformanceCounter()-ServiceStart>=Frequency*DiagSeconds[DiagAt]){LinkState(DiagAt==0?"3s":DiagAt==1?"10s":"30s",Report);DiagAt++;}
-    if(Message==EfiUsbMsgNone){MicroSecondDelay(100);UINT64 Limit=Phase==Command?300:30;if(GetPerformanceCounter()-LastActivity>Frequency*Limit){Log("USB idle/data timeout; stopping controller.\r\n");break;}}
+    if(Message==EfiUsbMsgNone){MicroSecondDelay(100);UINT64 Limit=Phase==Command?300:30;if(GetPerformanceCounter()-LastActivity>Frequency*Limit){S=EFI_TIMEOUT;Log("USB idle/data timeout; stopping controller.\r\n");break;}}
   }
-Stop: LinkState("STOP",Report);Usb->StopController(Usb);
-Halt: Log("Diagnostic halt. Use hardware keys to restart.\r\n");for(;;){__asm__ volatile("wfi");}
+Stop: LinkState("STOP",Report);
+  Log("USB StopController=%r\r\n",Usb->StopController(Usb));
+Done:
+  if(Ctrl)Usb->FreeTransferBuffer(Usb,Ctrl);
+  if(Tx)Usb->FreeTransferBuffer(Usb,Tx);
+  if(Rx)Usb->FreeTransferBuffer(Usb,Rx);
+  if(DataBase)gBS->FreePages(DataBase,EFI_SIZE_TO_PAGES(ACE6_USB_MAX_DOWNLOAD));
+  return S;
+}
+EFI_STATUS EFIAPI Ace6UsbRamEntry(EFI_HANDLE Image,EFI_SYSTEM_TABLE *System) {
+  (VOID)Image;(VOID)System;UINTN Choice=0;EFI_STATUS S=MenuInit();if(EFI_ERROR(S))return S;
+  for(;;) {
+    S=MenuChoose(&Choice);if(EFI_ERROR(S))break;
+    if(Choice==0) {
+      BOOLEAN Returned;MenuPage("USB RAM service","Power: stop USB and return to menu");
+      S=UsbService(&Returned);if(Returned&&!EFI_ERROR(S))continue;
+      MenuInfoLine("USB service ended: %r",S);MenuInfoLine("Power: return to menu");S=MenuWait();
+    }
+    else if(Choice==1)S=MenuHardware();
+    else {MenuPage("Restart","Standard PSCI SYSTEM_RESET");MenuFlush();ResetCold();S=EFI_DEVICE_ERROR;break;}
+    if(EFI_ERROR(S))break;
+  }
+  MenuInfoLine("Menu ended: %r",S);return S;
 }
