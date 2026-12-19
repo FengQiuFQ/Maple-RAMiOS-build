@@ -263,18 +263,19 @@ def export_link_kit(xnu, kernel, sdk):
                               "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
 
 
-def board_bsd_object(kernel, source, variant, callback):
+def board_bsd_object(kernel, source, variant, callback, suffix="", also=()):
     """Replay the captured Apple compiler invocation for one board-specific object."""
     rec = json.loads((kernel / "bsd/RELEASE" / (source.stem + ".o.json")).read_text().strip().rstrip(","))
     assert source.samefile(rec["file"])
-    obj = OUT / (source.stem + ".plq110.o")
+    obj = OUT / (source.stem + ".plq110" + suffix + ".o")
     command = rec["arguments"]
     command[command.index(rec["file"])] = str(variant)
     command[command.index("-o") + 1] = str(obj)
     command += ["-iquote", str(source.parent)]
     run(command, cwd=rec["directory"], log=obj.with_suffix(".log").name)
     undefined = run(["xcrun", "nm", "-uj", obj]).stdout.splitlines()
-    assert undefined.count("_" + callback) == 1
+    for name in (callback, *also):
+        assert undefined.count("_" + name) == 1, (obj.name, name)
     REPORT["objects"][obj.name] = audit(obj)
 
 
@@ -286,6 +287,42 @@ def board_bsd_objects(xnu, kernel):
     replace(variant, decl, decl + "\nextern void plq110_bsd_start(void);")
     replace(variant, "\tbsd_bufferinit();\n", "\tbsd_bufferinit();\n\tplq110_bsd_start();\n")
     board_bsd_object(kernel, source, variant, "plq110_bsd_start")
+
+    # Follow the author's R55/owner-root binding model on PLQ110. Keep the
+    # original APFS root authentication call and its result visible; in the
+    # development kernel, a successful live owner binding allows boot to
+    # continue when that call returns the tolerated codes. Other results,
+    # missing devices, wrong permissions and mapping mismatches still stop.
+    trust = BUILD / "bsd_init.trust.c"
+    shutil.copyfile(variant, trust)
+    replace(trust, "extern void plq110_bsd_start(void);",
+            "extern void plq110_bsd_start(void);\n"
+            "extern int ace6_verified_boot_root(vnode_t, dev_t);")
+    replace(trust, "\tvnode_t init_rootvnode = NULLVP;\n",
+            "\tvnode_t init_rootvnode = NULLVP;\n\tdev_t ace6_selected = NODEV;\n")
+    replace(trust, "\t\tbsd_init_kprintf(\"calling setconf\\n\");\n\t\tsetconf();\n",
+            "\t\tbsd_init_kprintf(\"calling setconf\\n\");\n\t\tsetconf();\n"
+            "\t\t/* set_rootvnode will replace rootdev with the mounted device. */\n"
+            "\t\tace6_selected = rootdev;\n")
+    replace(trust,
+            "\t\t\tint autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());\n"
+            "\t\t\tif (autherr) {\n"
+            "\t\t\t\tpanic(\"rootvp not authenticated after mounting\");\n"
+            "\t\t\t}\n",
+            "\t\t\tint autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());\n"
+            "\t\t\t/* PLQ110 development port. Follow the author's R55 owner root\n"
+            "\t\t\t * binding model. The read-only verified window authenticates\n"
+            "\t\t\t * the signed manifest and verifies every block returned to\n"
+            "\t\t\t * APFS. Always require that live binding, even on native success. */\n"
+            "\t\t\tint binding = ace6_verified_boot_root(rootvnode, ace6_selected);\n"
+            "\t\t\tprintf(\"ACE6 root selected=%x mounted=%x APFS auth=%d VerifiedRoot=%d\\n\",\n"
+            "\t\t\t    (unsigned)ace6_selected, (unsigned)rootdev, autherr, binding);\n"
+            "\t\t\tif (binding || (autherr && autherr != EAUTH && autherr != EACCES &&\n"
+            "\t\t\t    autherr != EPERM && autherr != ENOTSUP && autherr != ENOENT)) {\n"
+            "\t\t\t\tpanic(\"ACE6 root rejected: binding=%d APFS=%d\", binding, autherr);\n"
+            "\t\t\t}\n")
+    board_bsd_object(kernel, source, trust, "plq110_bsd_start", suffix=".trust",
+                     also=("ace6_verified_boot_root",))
 
     # Only the full volume target links this variant. Normal root authentication
     # has already run in bsd_init; use the initial process's existing scratch page.
