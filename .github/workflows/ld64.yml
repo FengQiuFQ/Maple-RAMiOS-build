@@ -1,0 +1,25 @@
+name: Linux ld64 for arm64e kernels
+on:
+  workflow_dispatch:
+  push:
+    branches: [ace6-xnu]
+    paths: ['toolchain/build-ld64.sh', '.github/workflows/ld64.yml']
+permissions:
+  contents: read
+jobs:
+  ld64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build open source tools and check the arm64e kernel output
+        run: bash toolchain/build-ld64.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ld64-linux-x86_64
+          path: toolchain/ld64-linux-x86_64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
