@@ -1,0 +1,30 @@
+name: UI texture reference on system Metal
+on:
+  push:
+    branches: [a830-texture-reference]
+    paths: ['ui-texture/reference.mm', '.github/workflows/texture-reference.yml']
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: macos-15
+    timeout-minutes: 9
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Render one texture on the iOS 18.5 simulator
+        working-directory: ui-texture
+        run: |
+          set -euo pipefail
+          shasum -a 256 ui-texture.metal reference.mm
+          xcrun -sdk iphonesimulator metal -target air64-apple-ios18.0-simulator -std=ios-metal2.3 -c ui-texture.metal -o frame.air
+          xcrun -sdk iphonesimulator metallib frame.air -o frame.metallib
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          xcrun -sdk iphonesimulator clang++ -target "$(uname -m)-apple-ios18.0-simulator" -isysroot "$sdk" -O2 -std=c++17 -fobjc-arc -fblocks -Wall -Wextra reference.mm -framework Foundation -framework Metal -o reference
+          sim=$(xcrun simctl create "UI-texture-ref" com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-18-5)
+          trap 'xcrun simctl shutdown "$sim"; xcrun simctl delete "$sim"' EXIT
+          xcrun simctl bootstatus "$sim" -b
+          xcrun simctl spawn "$sim" "$PWD/reference" "$PWD/frame.metallib"
