@@ -2,7 +2,7 @@ name: PLQ110 A830 kernel objects
 on:
   workflow_dispatch:
   push:
-    branches: [main/ace6-a830]
+    branches: [ace6-a830]
     paths: ['xnu/**', '.github/workflows/xnu.yml']
 permissions:
   contents: read
