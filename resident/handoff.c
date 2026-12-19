@@ -79,48 +79,6 @@ static void note(int y, const char *s)
     clean_dcache(SCREEN.base + y * SCREEN.stride, SCREEN.base + (y + 60) * SCREEN.stride);
 }
 
-static void show_tree(void)
-{
-    const uint8_t *record = (const void *)0xa73fb000ULL;
-    uint32_t bytes = plq_gpt_u32(record + 8), crc = plq_gpt_u32(record + 12);
-    static const uint64_t at[] = {0x900000000ULL, 0x97fffc000ULL, 0x980000000ULL, 0xa7fffc000ULL};
-    note(1320, "13 / XNU high memory map");
-    if (!plq_k90_reserved_window()) {
-        note(1320, "13 / No single LoaderData window");
-        return;
-    }
-    note(1320, "13 / LoaderData 900000000 - a80000000 / 6144 MiB");
-    if (memcmp(record, "AC6TREE1", 8) || !bytes || bytes > 16384 - 16) {
-        note(1400, "14 / ADT record missing");
-        return;
-    }
-    for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
-        uint32_t mark = log_len;
-        print("14 / ADT %d B at %x", (uint64_t)bytes, at[i]);
-        log_buf[log_len] = 0;
-        note(1400, log_buf + mark);
-        log_len = mark;
-        for (uint32_t p = 0; p < bytes; p += 4096) {
-            if (!plq_k90_identity(at[i] + p, 1)) {
-                note(1480, "15 / MMU translation failed");
-                return;
-            }
-        }
-        uint8_t *dest = (void *)(uintptr_t)at[i];
-        memcpy(dest, record + 16, bytes);
-        flush_dcache(at[i], at[i] + bytes);
-        if (plq_gpt_crc(dest, bytes, false) != crc) {
-            note(1480, "15 / ADT readback failed");
-            return;
-        }
-    }
-    uint32_t mark = log_len;
-    print("15 / ADT 4 of 4 / CRC32 %x", (uint64_t)crc);
-    log_buf[log_len] = 0;
-    note(1480, log_buf + mark);
-    log_len = mark;
-}
-
 efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
 {
     static const efi_guid gop_guid = EFI_GOP_GUID;
@@ -149,42 +107,25 @@ efi_status EFIAPI efi_main(efi_handle image, efi_system_table *st)
     note(600, "11 / Select Boot LUN 1");
     if (!plq110_ro_hc_boot_lun_set(&plq_k90_host, 1)) goto failed;
     note(600, "PLQ110   /   Loader B   /   Next Android A   /   LUN 1");
-    show_tree();
     note(840, "Power   /   Return to Android A");
-    note(920, "Volume   /   Show firmware memory");
-    note(1140, "Automatic Android return in 10 s");
+    note(920, "Volume   /   Start XNU now");
+    note(1140, "XNU CPU0 starts in 5 s");
     struct spmi_btn_ctx keys;
     spmi_buttons_init(&keys);
     uint64_t start = ui_now(), freq = ui_freq(), last = start;
-    while (ui_now() - start < 10 * freq) {
+    while (ui_now() - start < 5 * freq) {
         if (ui_now() - last < freq / 100) continue;
         last = ui_now();
         uint8_t rt;
-        int volume = 0;
         if (keys.pon_ch >= 0 && spmi_obsrv_read(keys.pon_ch, 0x10, &rt, 1)) {
-            if (spmi_btn_edge(&keys.pwr, !!(rt & 0x80u))) break;
-            volume = spmi_btn_edge(&keys.vol_up, !!(rt & 0x40u));
+            if (spmi_btn_edge(&keys.pwr, !!(rt & 0x80u))) reboot();
+            if (spmi_btn_edge(&keys.vol_up, !!(rt & 0x40u))) break;
         }
-        if (keys.pin_ch >= 0 && spmi_obsrv_read(keys.pin_ch, 0x10, &rt, 1))
-            volume |= spmi_btn_edge(&keys.vol_down, !(rt & 1u));
-        if (volume) {
-            static uint8_t map[65536];
-            uint64_t size = sizeof(map), key, stride, pages = 0;
-            uint32_t version, mark = log_len;
-            if (EFI_ERROR(BS->get_memory_map(&size, map, &key, &stride, &version))) continue;
-            for (uint64_t n = 0; n < size; n += stride) {
-                efi_memory_descriptor *d = (void *)(map + n);
-                if (d->type == EfiConventionalMemory) pages += d->pages;
-            }
-            print("EL%d    GOP %dx%d    EFI free %d MiB", READ_SYSREG(CurrentEL) >> 2,
-                  (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, pages >> 8);
-            log_buf[log_len] = 0;
-            note(1600, log_buf + mark);
-            log_len = mark;
-        }
+        if (keys.pin_ch >= 0 && spmi_obsrv_read(keys.pin_ch, 0x10, &rt, 1) &&
+            spmi_btn_edge(&keys.vol_down, !(rt & 1u))) break;
     }
-    note(1140, "16 / Restart Android A");
-    reboot();
+    note(1140, "12 / XNU CPU0 / loading kernel");
+    return 0;
 failed:
     note(1220, "Android handoff stopped");
     for (;;) __asm__ volatile("wfe");

@@ -1,8 +1,8 @@
-name: PLQ110 resident loader
+name: PLQ110 XNU entry
 on:
   workflow_dispatch:
   push:
-    branches: [ace6-resident]
+    branches: [ace6-entry]
     paths: ['.github/workflows/resident.yml', 'resident/**']
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
           bash resident/build.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: plq110-resident-efi
+          name: plq110-xnu-efi
           path: resident/out/
           if-no-files-found: error
           retention-days: 7

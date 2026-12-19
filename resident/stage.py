@@ -17,8 +17,24 @@ shutil.copyfile("Start.c", pkg / "Diagnostic/Diagnostic.c")
 mu = Path("upstream/tools/ace6/mac/local/k90_mu_package.py").read_text()
 claim = mu[mu.index("STATIC EFI_STATUS OsHighWindow (VOID)"):mu.index("STATIC EFI_STATUS OsMapUfs (VOID)")]
 (pkg / "Diagnostic/HighWindow.inc").write_text(claim)
+driver = Path("darwin/DarwinBootPkg/Driver")
+for name in ("Entry.S", "BootArgs.h", "BootVideo.h"):
+    shutil.copyfile(driver / name, pkg / "Diagnostic" / name)
+db = (driver / "DarwinBoot.c").read_text()
+def section(start, end):
+    first = db.index(start)
+    return db[first:db.index(end, first)]
+
+(pkg / "Diagnostic/Darwin.inc").write_text(
+    "// SPDX-License-Identifier: BSD-2-Clause-Patent\n"
+    + section("#define WINDOW_SIZE", "STATIC EFI_HANDLE  mImage")
+    + section("STATIC UINT32 U32", "STATIC\nEFI_STATUS\nReadBootVideo")
+    + section("STATIC\nEFI_STATUS\nParseKernelHeader", "STATIC\nBOOLEAN\nAdtNode")
+    + section("STATIC\nVOID\nPlaceImage", "// The table for free memory"))
 inf = pkg / "Diagnostic/Diagnostic.inf"
 inf.write_text(inf.read_text().replace("  PrintLib", "  DxeServicesLib\n  DxeServicesTableLib\n  PrintLib")
+               .replace("  Diagnostic.c", "  Diagnostic.c\n  Entry.S")
+               .replace("  BaseLib", "  BaseLib\n  BaseMemoryLib")
                .replace("  MdePkg/MdePkg.dec", "  MdePkg/MdePkg.dec\n  MdeModulePkg/MdeModulePkg.dec"))
 mem = pkg / "Library/MemoryMapLib/MemoryMapLib.c"
 reference = Path("upstream/devices/ace6/mu/Library/MemoryMapLib/MemoryMapLib.c").read_text()

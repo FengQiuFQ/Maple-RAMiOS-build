@@ -1,20 +1,92 @@
 // SPDX-License-Identifier: MIT
 #include <Uefi.h>
+#include <Library/BaseLib.h>
+#include <Library/BaseMemoryLib.h>
 #include <Library/DxeServicesLib.h>
 #include <Library/DxeServicesTableLib.h>
 #include <Library/PrintLib.h>
 #include <Library/SerialPortLib.h>
 #include <Library/UefiBootServicesTableLib.h>
+#include "BootArgs.h"
+#include "BootVideo.h"
+#include "Darwin.inc"
 
 #define ACE6_KERNEL_BASE 0x900000000ULL
 #define ACE6_KERNEL_END  0xA80000000ULL
 #include "HighWindow.inc"
+
+VOID EFIAPI DarwinEnter (UINT64 Args, UINT64 Entry, UINT64 Pa, UINT64 Size, UINT64 Fb, UINT64 FbBytes);
 
 STATIC VOID Stage (CONST CHAR8 *Name, EFI_STATUS Status)
 {
   CHAR8 Line[80];
   UINTN N = AsciiSPrint (Line, sizeof (Line), "\r\nMAPLE / %a: %r\r\n", Name, Status);
   SerialPortWrite ((UINT8 *)Line, N);
+}
+
+STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
+{
+  CONST UINT8 *Box = (CONST VOID *)0xA73FFFC0ULL;
+  CONST UINT8 *Tree = (CONST VOID *)0xA73FB000ULL;
+  CONST UINT8 *Source = (CONST VOID *)(UINTN)U64 (Box + 16);
+  UINTN Bytes = U32 (Box + 8), TreeBytes = U32 (Tree + 8);
+  STATIC UINT64 Map[8192];
+  UINTN MapBytes = sizeof (Map), Key, Stride;
+  UINT32 Version;
+  EFI_STATUS Status;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop;
+  DARWIN_BOOT_ARGS *Args;
+  KERNEL Kernel;
+  LAYOUT Layout;
+  UINT64 Address, Entry;
+  STATIC CONST CHAR8 Command[] = "-v serial=0 cpus=1";
+
+  if (CompareMem (Box, "AC6XNU01", 8) || CompareMem (Tree, "AC6TREE1", 8) ||
+      TreeBytes > 16384 - 16 || (UINTN)Source < 0xA8000000ULL || (UINTN)Source >= 0xB8000000ULL ||
+      Bytes > 0xB8000000ULL - (UINTN)Source) return EFI_BAD_BUFFER_SIZE;
+  if (CalculateCrc32 (Source, Bytes) != U32 (Box + 12) ||
+      CalculateCrc32 (Tree + 16, TreeBytes) != U32 (Tree + 12)) return EFI_CRC_ERROR;
+  Status = ParseKernel (Source, Bytes, &Kernel);
+  Stage ("Mach-O", Status);
+  if (EFI_ERROR (Status)) return Status;
+
+  // Keep the physical and virtual offsets identical inside a 2 MiB block.
+  Address = ACE6_KERNEL_BASE + (Kernel.Base & (BLOCK_SIZE - 1));
+  Entry = Address + Kernel.Entry - Kernel.Base;
+  PlaceImage (Address, &Kernel, TreeBytes, 0, 0, 0, 0, &Layout);
+  ZeroMem ((VOID *)(UINTN)Address, Layout.Used);
+  for (UINTN I = 0; I < Kernel.Count; ++I) {
+    CONST SEGMENT *S = &Kernel.Segments[I];
+    CopyMem ((VOID *)(UINTN)(Address + S->Address - Kernel.Base), Source + S->FileOffset, S->FileSize);
+  }
+  Args = (VOID *)(UINTN)Layout.Args;
+  Args->Revision = 2;
+  Args->Version = 2;
+  Args->VirtualBase = Kernel.Base;
+  Args->PhysicalBase = Address;
+  Args->MemorySize = ACE6_KERNEL_END - Address;
+  Args->MemorySizeActual = Args->MemorySize;
+  Args->TopOfKernelData = Address + Layout.Used;
+  Args->DeviceTree = Kernel.Base + Layout.Tree - Address;
+  Args->DeviceTreeLength = (UINT32)TreeBytes;
+  CopyMem (Args->CommandLine, Command, sizeof (Command));
+  CopyMem ((VOID *)(UINTN)Layout.Tree, Tree + 16, TreeBytes);
+  Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
+  if (EFI_ERROR (Status)) return Status;
+  Status = DarwinBootVideoFromGop (Gop, Args->Video);
+  if (EFI_ERROR (Status)) return Status;
+  CHAR8 Line[160];
+  UINTN Length = AsciiSPrint (Line, sizeof (Line),
+    "\r\nXNU entry %Lx  args %Lx  ADT %Lx  top %Lx\r\n",
+    Entry, Layout.Args, Layout.Tree, Args->TopOfKernelData);
+  SerialPortWrite ((UINT8 *)Line, Length);
+  Status = gBS->GetMemoryMap (&MapBytes, (VOID *)Map, &Key, &Stride, &Version);
+  if (EFI_ERROR (Status)) return Status;
+  Status = gBS->ExitBootServices (Image, Key);
+  if (EFI_ERROR (Status)) return Status;
+  DarwinEnter (Layout.Args, Entry, Address, Layout.Used, Args->Video[0], Args->Video[2] * Args->Video[4]);
+  CpuDeadLoop ();
+  return EFI_ABORTED;
 }
 
 EFI_STATUS EFIAPI Ace6DiagnosticEntry (EFI_HANDLE Image, EFI_SYSTEM_TABLE *Table)
@@ -32,9 +104,15 @@ EFI_STATUS EFIAPI Ace6DiagnosticEntry (EFI_HANDLE Image, EFI_SYSTEM_TABLE *Table
   gBS->FreePool (Data);
   Stage ("LoadImage", Status);
   if (EFI_ERROR (Status)) return Status;
-  Status = OsHighWindow ();
-  Stage ("Claim 6144 MiB", Status);
+  EFI_STATUS Claim = OsHighWindow ();
+  Stage ("Claim 6144 MiB", Claim);
   Status = gBS->StartImage (Child, NULL, NULL);
-  Stage ("StartImage returned", Status);
-  return Status;
+  if (EFI_ERROR (Status)) return Status;
+  Status = EFI_ERROR (Claim) ? Claim : BootXnu (Image);
+  Stage ("XNU handoff", Status);
+  gBS->Stall (5000000);
+  register UINT64 Fid __asm__ ("x0") = 0x84000009;
+  __asm__ volatile ("dsb sy\n smc #0" : "+r"(Fid) : : "x1", "x2", "x3", "memory");
+  CpuDeadLoop ();
+  return EFI_ABORTED;
 }
