@@ -1,0 +1,27 @@
+name: PLQ110 resident loader
+on:
+  workflow_dispatch:
+  push:
+    branches: [ace6-resident]
+    paths: ['.github/workflows/resident.yml', 'resident/**']
+permissions:
+  contents: read
+jobs:
+  loader:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build pinned PLQ110 resident EFI application
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 llvm-18 lld-18
+          bash resident/build.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: plq110-resident-efi
+          path: resident/out/
+          if-no-files-found: error
+          retention-days: 7
