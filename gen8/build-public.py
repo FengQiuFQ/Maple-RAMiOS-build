@@ -151,7 +151,17 @@ def build_ios(native, mesa_src, dest, *, air_only=False):
         "endian = 'little'", "[properties]", "needs_exe_wrapper = true", ""]))
     build = dest.parent / "mesa-ios"
     run(["meson", "setup", build, mesa_src, "--cross-file", cross, *MESA_OPTIONS])
-    run(["ninja", "-j3", "-C", build, *ARCHIVES])
+    targets = ARCHIVES
+    if air_only:
+        # This incremental artifact consumes the generated Mesa headers, not
+        # the static libraries already packaged with the pinned device target.
+        outputs = output(["ninja", "-C", build, "-t", "targets", "all"])
+        names = (line.partition(": ")[0] for line in outputs.splitlines())
+        targets = [name for name in names
+                   if name.startswith(("src/compiler/", "src/freedreno/", "src/util/"))
+                   and name.endswith((".h", ".hpp", ".inc"))]
+        assert "src/compiler/nir/nir_opcodes.h" in targets
+    run(["ninja", "-j3", "-C", build, *targets])
     ios = dest / "ios-arm64e"
     obj = ios / "obj"
     lib = ios / "lib"
@@ -166,6 +176,7 @@ def build_ios(native, mesa_src, dest, *, air_only=False):
     run(["xcrun", "libtool", "-static", "-o", lib / "libNativeMetalA830AIR.a", *air_objects])
     if air_only:
         shutil.copytree(native / "cpp/air-to-nir/include/air_to_nir", ios / "include/air_to_nir")
+        (dest / "target.txt").write_text(ios_target_log(air_objects))
         return
     pm4_objects = []
     for source in ["cpp/pm4-a740/src/ib_writer.cpp", "cpp/pm4-a830/src/descriptors_a830.cpp",
@@ -186,8 +197,12 @@ def build_ios(native, mesa_src, dest, *, air_only=False):
                          ("mesa-registers", "cpp/pm4-a740/third_party/mesa-registers/generated"),
                          ("native_metal", "schema/include/native_metal")]:
         shutil.copytree(native / source, ios / "include" / name)
+    (dest / "logs/ios-target.txt").write_text(ios_target_log([air_objects[0], pm4_objects[-1]]))
+
+
+def ios_target_log(objects):
     target_log = ""
-    for path in [air_objects[0], pm4_objects[-1]]:
+    for path in objects:
         data = path.read_bytes()
         magic, cpu, subtype, _, commands, _, _, _ = struct.unpack_from("<8I", data)
         assert magic == 0xfeedfacf and cpu == 0x100000c and subtype & 0xffffff == 2
@@ -202,7 +217,7 @@ def build_ios(native, mesa_src, dest, *, air_only=False):
         assert target
         target_log += output(["otool", "-hv", path]) + "\n"
         target_log += output(["otool", "-l", path]) + "\n"
-    (dest / "logs/ios-target.txt").write_text(target_log)
+    return target_log
 
 
 def build(root, native):
@@ -281,10 +296,6 @@ def build_air_names(root, native):
     for patch in sorted((native / "patches").glob("000*.patch")):
         run(["patch", "-d", mesa, "-p1", "-i", patch])
     build_ios(native, mesa, dest, air_only=True)
-    abi = dest / "ios-arm64e/obj/air_to_nir_cabi.cpp.o"
-    target = output(["otool", "-hv", abi]) + "\n" + output(["otool", "-l", abi])
-    assert "ARM64E" in target and "minos 18.6" in target
-    (dest / "target.txt").write_text(target + "\n")
     manifest = {"pins": PINS, "names": commit, "target": "arm64e-apple-ios18.6",
                 "sources": {p: hashlib.sha256((native / p).read_bytes()).hexdigest()
                             for p in (header, source)}}
