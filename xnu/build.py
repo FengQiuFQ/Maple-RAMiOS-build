@@ -8,6 +8,7 @@ import shlex
 import shutil
 import struct
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parent
 DEPS, BUILD, OUT = (ROOT / name for name in ("deps", "build", "out"))
@@ -121,6 +122,22 @@ def build():
     for name, hardware in (("sart", "XNU_MONITOR_ANS2_SART"), ("uat", "XNU_MONITOR_UAT_PPL")):
         replace(pmap, "\t" + name + "_bootstrap();",
                 "#if " + hardware + "\n\t" + name + "_bootstrap();\n#endif")
+    replace(pmap, "static bool alloc_asid(pmap_t pmap);",
+            "MARK_AS_PMAP_TEXT static void pmap_phys_write_disable(vm_address_t va);\n"
+            "static bool alloc_asid(pmap_t pmap);")
+    # Keep the panic and its condition; print the public PTE representation.
+    replace(pmap,
+            'panic("pmap_page_protect: attempt to compress ppnum 0x%x owned by iommu %p, pve_p=%p",\n'
+            '\t\t\t\t    ppnum, ptep_get_iommu(pte_p), pve_p);',
+            'panic("pmap_page_protect: attempt to compress ppnum 0x%x owned by IOMMU PTE %p, pve_p=%p",\n'
+            '\t\t\t\t    ppnum, pte_p, pve_p);')
+    # Match these private helpers to the conditions of all their callers.
+    replace(pmap, "MARK_AS_PMAP_TEXT static inline void\npmap_cs_lockdown_pages",
+            "#if PMAP_CS_PPL_MONITOR || PMAP_CS_INCLUDE_CODE_SIGNING\n"
+            "MARK_AS_PMAP_TEXT static inline void\npmap_cs_lockdown_pages")
+    replace(pmap, "/**\n * Perform basic validation checks on the destination only",
+            "#endif /* PMAP_CS_PPL_MONITOR || PMAP_CS_INCLUDE_CODE_SIGNING */\n\n"
+            "/**\n * Perform basic validation checks on the destination only")
     tables = 'const char * gIOKernelConfigTables =\n    "("\n'
     replace(XNU / "iokit/KernelConfigTables.cpp", tables, tables +
             '    "   {"\n'
@@ -256,6 +273,20 @@ def build():
         shutil.copy2(directory / name, OUT / name)
         REPORT["objects"][name] = audit(OUT / name)
     shutil.copy2(kernel_obj / "osfmk/DEVELOPMENT/assym.s", OUT)
+    run(["make", "prng_random.o", *component_args["osfmk"]],
+        cwd=kernel_obj / "osfmk/DEVELOPMENT", env=env, log="prng_random.o.log")
+    pthread = BUILD / "pthread"
+    run([sys.executable, ROOT / "build-pthread.py", "--source", DEPS / "libpthread",
+         "--compat-patch", DEPS / "UniXNU/patches/libpthread/explicit-kernel-address.patch",
+         "--recipe", kernel_obj / "osfmk/DEVELOPMENT/prng_random.o.json",
+         "--sdk", SDK, "--out", pthread, "--arch", ARCH], log="pthread.log")
+    pthread_archive = pthread / "libpthread_kernel.a"
+    shutil.copy2(pthread_archive, OUT)
+    shutil.copytree(pthread, OUT / "pthread", ignore=shutil.ignore_patterns("source"))
+    REPORT["archives"][pthread_archive.name] = {"kind": "static archive",
+        "members": ["kern_init.o", "kern_support.o", "kern_synch.o", "source_pthread_bootstrap.o"],
+        "bytes": pthread_archive.stat().st_size,
+        "sha256": hashlib.sha256(pthread_archive.read_bytes()).hexdigest()}
 
     members = [OUT / name for name in REPORT["objects"]]
     partial = OUT / "plq110-cpu0-platform.partial.o"
@@ -268,6 +299,7 @@ def build():
     link_archives = "LD_KERNEL_ARCHIVES=-L" + str(firehose.parent) + " -lfirehose_kernel"
     link_archives += " -Wl,-force_load," + str(OUT / "libArmCpu.a")
     link_archives += " -Wl,-force_load," + str(OUT / "libArmDTPlatform.a")
+    link_archives += " -Wl,-force_load," + str(pthread_archive)
     run(["make", "-k", "all", *common, link_archives], cwd=XNU, env=env, log="full-kernel.log")
     kernels = list(kernel_obj.glob("mach.development.plq110_cpu0"))
     REPORT["kernel_candidates"] = []

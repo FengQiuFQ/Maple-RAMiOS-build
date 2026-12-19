@@ -5,6 +5,7 @@
   "UniXNUNuwa": ["pubglite55/UniXNU-nuwa", "d82fc195e22df547770e56ae16648db91c1be429"],
   "libplatform": ["apple-oss-distributions/libplatform", "8b02fc711d41a40477bfe857dd39755f250d1d7e"],
   "libdispatch": ["apple-oss-distributions/libdispatch", "934ff27e48ab7a6ee799442c5f19ebbb990567e8"],
+  "libpthread": ["apple-oss-distributions/libpthread", "1ebf56b3a702df53213c2996e5e128a535d2577e"],
   "AvailabilityVersions": ["apple-oss-distributions/AvailabilityVersions", "80d3cf03b6e9a9eebe90be15bea964dfa10c476e"],
   "ArmCpu": ["UniXNU/ArmCpu", "5f3702697ed80fd2e98594de1af7e32b4b77b08b"],
   "ArmDTPlatform": ["UniXNU/ArmDTPlatform", "e8bd8d5de395c6cbc00d762c1bef57dbd15a448d"]

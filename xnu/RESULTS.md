@@ -1,5 +1,7 @@
 # CPU0 full-build result — 2026-12-19
 
+Run `50473905887`, source `24162458218837a8c6434cef80b6f68bac817904`, completed at 10:06 UTC. All six arm64 objects and their relocatable platform link compiled with the source-level console markers. Generated `assym.s` records `PGBYTES=4096`, `BOOTSTRAP_TABLE_BYTES=65536`, and video base/rowbytes/height offsets `40/56/72`. The whole compile reported five errors, all in public `pmap.c`: a missing panic-diagnostic helper, the missing forward declaration of a later static function, and two private CS helpers parsed outside their caller conditions. No complete executable was linked. The next revision addresses those exact compile boundaries and builds the real pthread-536 provider.
+
 Run `50472647952`, source `7a4f9544aa8ac3dacd5dac8ebcb98232c510bc01`, completed both independent architectures on 2026-12-19 at 09:52 UTC. Neither produced a complete kernel executable.
 
 - Both arm64 and arm64e compiled six real objects, including `start.o`, built `libArmCpu.a`, `libArmDTPlatform.a` and the real `libfirehose_kernel.a`, and passed their relocatable platform links.
