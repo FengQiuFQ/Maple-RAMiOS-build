@@ -398,6 +398,12 @@ def build():
     # Keep the RELEASE IOKit vtables and secure kernel options, with boot diagnostics.
     replace(machine_config, "[ BSD_BASE no_printf_str no_kprintf_str secure_kernel ]",
             "[ BSD_BASE secure_kernel ]")
+    # The R55 SystemOS strategy union-mounts SystemOS over the OS root. The
+    # upstream RELEASE filesystem preset omits union mounts (DEVELOPMENT/DEBUG
+    # include it); enable the same original VFS feature for this port without
+    # pulling in any other development option.
+    replace(machine_config, "#  FILESYS_RELEASE= [ FILESYS_BASE ]",
+            "#  FILESYS_RELEASE= [ FILESYS_BASE config_union_mounts ]")
     with machine_config.open("a") as output:
         output.write("\noptions CONFIG_UBSAN_MINIMAL # <config_ubsan_minimal>\n")
     shutil.copy2(machine_config, OUT)
