@@ -78,6 +78,8 @@ def build():
                 shutil.copy2(path, licenses)
 
     XNU, OBJ, SDK = DEPS / "xnu", BUILD / "obj", BUILD / "kernel-sdk"
+    shutil.copytree(DEPS / "TrustCacheHeaders/EXTERNAL_HEADERS/TrustCache",
+                    XNU / "EXTERNAL_HEADERS/TrustCache", dirs_exist_ok=True)
     SDK.mkdir(exist_ok=True)
     run(["xcodebuild", "-version"], log="xcode-version.txt")
     run(["xcrun", "clang", "--version"], log="clang-version.txt")
@@ -129,7 +131,7 @@ def build():
               "RC_ProjectSourceVersion=11417.140.69", "RC_DARWIN_KERNEL_VERSION=24.6.0",
               "BUILD_LTO=0", "BUILD_WERROR=0", "MAKEJOBS=-j3", "OBJROOT=" + str(OBJ),
               "SYMROOT=" + str(BUILD / "sym"), "DSTROOT=" + str(SDK),
-              "INCFLAGS_SDK=-I" + str(SDK / "usr/local/include") + " -I" + str(XNU / "pexpert")
+              "INCFLAGS_SDK=-I" + str(SDK / "usr/include") + " -I" + str(SDK / "usr/local/include") + " -I" + str(XNU / "pexpert")
               + " -I" + iphone_sdk + "/usr/include",
               "INCFLAGS_PLATFORM=-I" + str(SDK / "System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform")]
     (OUT / "make-arguments.json").write_text(json.dumps(common, indent=2) + "\n")
