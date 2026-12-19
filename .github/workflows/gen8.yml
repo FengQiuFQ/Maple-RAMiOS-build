@@ -1,0 +1,37 @@
+name: A830 NativeMetal compiler and PM4
+on:
+  workflow_dispatch:
+  push:
+    branches: [gen8]
+    paths: ['gen8/**', '.github/workflows/gen8.yml']
+permissions:
+  contents: read
+jobs:
+  compiler-pm4:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install public build tools
+        run: |
+          brew install bison flex ninja pkgconf libarchive libxml2 zstd
+          python -m pip install meson==1.8.3 mako==1.3.10 PyYAML==6.0.2
+      - name: Build A830 compiler, decode simulation and iOS static libraries
+        run: |
+          export PATH="$(brew --prefix bison)/bin:$PATH"
+          export PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig:$(brew --prefix libxml2)/lib/pkgconfig"
+          python gen8/build-public.py build --root "$RUNNER_TEMP/a830" 2>&1 | tee gen8-build.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: a830-compiler-pm4
+          path: |
+            ${{ runner.temp }}/a830/out/
+            gen8-build.txt
+          if-no-files-found: error
+          retention-days: 7
