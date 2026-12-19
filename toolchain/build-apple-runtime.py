@@ -59,7 +59,7 @@ def main():
     profile = SOURCE / "profile"
     paths = [f"lib/profile/{name}.c" for name in NAMES]
     paths += [f"lib/profile/{name}.h" for name in (
-        "InstrProfiling", "InstrProfilingInternal", "InstrProfilingPort")]
+        "InstrProfiling", "InstrProfilingInternal", "InstrProfilingPort", "InstrProfilingUtil")]
     paths += ["include/profile/InstrProfData.inc", "include/profile/instr_prof_interface.h", "LICENSE.TXT"]
     for path in paths:
         sources["profile/" + path] = fetch(PROFILE_REV, path, profile / path)
