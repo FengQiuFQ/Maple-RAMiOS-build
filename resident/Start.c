@@ -27,8 +27,8 @@ STATIC VOID Stage (CONST CHAR8 *Name, EFI_STATUS Status)
 STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
 {
   CONST UINT8 *Box = (CONST VOID *)0xA73FFFC0ULL;
-  CONST UINT8 *Tree = (CONST VOID *)0xA73FB000ULL;
-  CONST UINT8 *Source = (CONST VOID *)(UINTN)U64 (Box + 16);
+  UINT8 *Tree = (VOID *)0xA73FB000ULL;
+  UINT8 *Source = (VOID *)(UINTN)U64 (Box + 16);
   UINTN Bytes = U32 (Box + 8), TreeBytes = U32 (Tree + 8);
   STATIC UINT64 Map[8192];
   UINTN MapBytes = sizeof (Map), Key, Stride;
@@ -50,8 +50,8 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   Stage ("Mach-O", Status);
   if (EFI_ERROR (Status)) return Status;
 
-  // Keep the physical and virtual offsets identical inside a 2 MiB block.
-  Address = ACE6_KERNEL_BASE + (Kernel.Base & (BLOCK_SIZE - 1));
+  // Keep the full DRAM window and the same L2 offset with 16 KiB pages.
+  Address = ACE6_KERNEL_BASE + (Kernel.Base & (SIZE_32MB - 1));
   Entry = Address + Kernel.Entry - Kernel.Base;
   PlaceImage (Address, &Kernel, TreeBytes, 0, 0, 0, 0, &Layout);
   ZeroMem ((VOID *)(UINTN)Address, Layout.Used);
@@ -62,12 +62,12 @@ STATIC EFI_STATUS BootXnu (EFI_HANDLE Image)
   Args = (VOID *)(UINTN)Layout.Args;
   Args->Revision = 2;
   Args->Version = 2;
-  Args->VirtualBase = Kernel.Base;
-  Args->PhysicalBase = Address;
-  Args->MemorySize = ACE6_KERNEL_END - Address;
+  Args->VirtualBase = Kernel.Base - (Address - ACE6_KERNEL_BASE);
+  Args->PhysicalBase = ACE6_KERNEL_BASE;
+  Args->MemorySize = ACE6_KERNEL_END - ACE6_KERNEL_BASE;
   Args->MemorySizeActual = Args->MemorySize;
   Args->TopOfKernelData = Address + Layout.Used;
-  Args->DeviceTree = Kernel.Base + Layout.Tree - Address;
+  Args->DeviceTree = Args->VirtualBase + (Layout.Tree - Args->PhysicalBase);
   Args->DeviceTreeLength = (UINT32)TreeBytes;
   CopyMem (Args->CommandLine, Command, sizeof (Command));
   CopyMem ((VOID *)(UINTN)Layout.Tree, Tree + 16, TreeBytes);

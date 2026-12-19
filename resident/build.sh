@@ -40,7 +40,13 @@ sed '/^_Entry:$/a\  add x8, x5, #0x300, lsl #12\n  add x9, x1, #0x300, lsl #12\n
 clang --target=aarch64-linux-gnu -c "$dir/handoff-shim.S" -o "$dir/shim.o" \
     -DREQUIRES_KERNEL_HEADER=1 -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000
 llvm-objcopy -O binary "$dir/shim.o" out/BootShim.bin
-test "$(stat -c %s out/BootShim.bin)" = 144
+python3 - <<'PY'
+import struct
+from pathlib import Path
+shim = Path("out/BootShim.bin").read_bytes()
+assert len(shim) % 16 == 0 and shim[56:60] == b"ARM\x64"
+assert struct.unpack_from("<QQ", shim, 8) == (0xA7100000, len(shim) + 0x300000)
+PY
 cd out
 llvm-readobj --file-headers loader-candidate.efi > pe.txt
 grep 'Machine: IMAGE_FILE_MACHINE_ARM64' pe.txt
