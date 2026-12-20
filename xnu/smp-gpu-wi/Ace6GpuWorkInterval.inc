@@ -10,7 +10,13 @@
 
 struct ace6_gpu_work_interval_stats ace6_gpu_work_interval_stats;
 static uint64_t wake_gap_abs, run_gap_abs, overrun_abs;
-static uint64_t frame_at[4][2];
+/* before/last belong to one sample. Normal WI notifications run concurrently
+ * on SMP; publish the two complete 64-bit timestamps in one lock-free update. */
+typedef unsigned __int128 interval_stamp_t;
+static interval_stamp_t frame_at[4] __attribute__((aligned(16)));
+_Static_assert(__alignof__(frame_at) >= 16, "WI timestamp-pair alignment");
+_Static_assert(__atomic_always_lock_free(sizeof(interval_stamp_t), 0),
+    "WI timestamp pair requires inline 16-byte atomics");
 
 static void __startup_func
 interval_timebase_init(void)
@@ -31,23 +37,23 @@ interactive_kind(uint32_t type)
 }
 
 static bool
-interval_running(int kind)
-{
-	uint64_t last = os_atomic_load(&frame_at[kind][1], relaxed);
-	uint64_t before = os_atomic_load(&frame_at[kind][0], relaxed);
-	return before != 0 && last - before <= run_gap_abs;
-}
-
-static bool
 interval_frame(int kind, uint64_t now)
 {
-	uint64_t last = os_atomic_load(&frame_at[kind][1], relaxed);
-	if (last != 0 && now - last < wake_gap_abs) {
-		return interval_running(kind);
+	interval_stamp_t observed = __atomic_load_n(&frame_at[kind], __ATOMIC_RELAXED);
+	for (;;) {
+		uint64_t before = (uint64_t)observed;
+		uint64_t last = (uint64_t)(observed >> 64);
+		/* A delayed notifier must not replace a newer sample; equal stamps
+		 * retain the original <8ms coalescing and two-sample running rule. */
+		if (last != 0 && (now <= last || now - last < wake_gap_abs)) {
+			return before != 0 && last - before <= run_gap_abs;
+		}
+		interval_stamp_t next = ((interval_stamp_t)now << 64) | last;
+		if (__atomic_compare_exchange_n(&frame_at[kind], &observed, next, false,
+		    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+			return last != 0 && now - last <= run_gap_abs;
+		}
 	}
-	os_atomic_store(&frame_at[kind][0], last, relaxed);
-	os_atomic_store(&frame_at[kind][1], now, relaxed);
-	return last != 0 && now - last <= run_gap_abs;
 }
 
 void

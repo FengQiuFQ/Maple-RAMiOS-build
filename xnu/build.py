@@ -501,6 +501,7 @@ def build():
          "iokit/KernelConfigTables.cpp", "libkern/c++/OSKext.cpp", "security/mac_base.c", "config/Private.arm64.exports",
          "makedefs/MakeInc.def", "makedefs/MakeInc.kernel"],
         cwd=XNU, log="xnu-source.diff.txt")
+    wi_only = sys.argv[1:] == ["gpu-wi-smp"]
     iphone_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).stdout.strip()
     env = os.environ | {"XNU_AVAILABILITY_PL": str(SDK / "usr/local/libexec/availability.pl")}
     common = ["SDKROOT=iphoneos", "SDKVERSION=18.0", "ARCH_CONFIGS=ARM64",
@@ -517,32 +518,33 @@ def build():
     (OUT / "make-arguments.json").write_text(json.dumps(common, indent=2) + "\n")
     run(["make", "exporthdrs", *common], cwd=XNU, env=env, log="exporthdrs.log")
     run(["make", "installhdrs", *common], cwd=XNU, env=env, log="installhdrs.log")
-    # Use libdispatch's real kernel logging target, with the exported XNU SDK.
-    firehose_config = DEPS / "libdispatch/xcodeconfig/libfirehose_kernel.xcconfig"
-    text = firehose_config.read_text().replace(
-        "$(SDKROOT)/System/Library/Frameworks/Kernel.framework",
-        "$(FAKEROOT_DIR)/System/Library/Frameworks/Kernel.framework").replace(
-        "$(SDKROOT)/usr/local/include", "$(FAKEROOT_DIR)/usr/local/include")
-    text = "\n".join(line + (" $(FAKEROOT_DIR)/usr/include $(FAKEROOT_DIR)/usr/local/include"
-        " $(SDKROOT)/usr/include $(PROJECT_DIR)/../xnu/EXTERNAL_HEADERS"
-        if line.startswith("HEADER_SEARCH_PATHS =") else "") for line in text.splitlines()) + "\n"
-    firehose_config.write_text(text)
-    run(["xcodebuild", "install", "-project", DEPS / "libdispatch/libdispatch.xcodeproj",
-         "-target", "libfirehose_kernel", "-configuration", "Release", "-sdk", "iphoneos",
-         "-jobs", "3", "ARCHS=" + ARCH, "VALID_ARCHS=" + ARCH, "ONLY_ACTIVE_ARCH=NO",
-         "PRODUCT_NAME=firehose_kernel",
-         "IPHONEOS_DEPLOYMENT_TARGET=18.0", "CODE_SIGNING_ALLOWED=NO",
-         "GCC_TREAT_WARNINGS_AS_ERRORS=NO", "OBJROOT=" + str(BUILD / "firehose/obj"),
-         "SYMROOT=" + str(BUILD / "firehose/sym"), "DSTROOT=" + str(SDK),
-         "FAKEROOT_DIR=" + str(SDK)], cwd=DEPS / "libdispatch", log="firehose.log")
-    firehose = SDK / "usr/local/lib/kernel/libfirehose_kernel.a"
-    assert firehose.is_file(), firehose
-    shutil.copy2(firehose, OUT)
+    if not wi_only:
+        # Use libdispatch's real kernel logging target, with the exported XNU SDK.
+        firehose_config = DEPS / "libdispatch/xcodeconfig/libfirehose_kernel.xcconfig"
+        text = firehose_config.read_text().replace(
+            "$(SDKROOT)/System/Library/Frameworks/Kernel.framework",
+            "$(FAKEROOT_DIR)/System/Library/Frameworks/Kernel.framework").replace(
+            "$(SDKROOT)/usr/local/include", "$(FAKEROOT_DIR)/usr/local/include")
+        text = "\n".join(line + (" $(FAKEROOT_DIR)/usr/include $(FAKEROOT_DIR)/usr/local/include"
+            " $(SDKROOT)/usr/include $(PROJECT_DIR)/../xnu/EXTERNAL_HEADERS"
+            if line.startswith("HEADER_SEARCH_PATHS =") else "") for line in text.splitlines()) + "\n"
+        firehose_config.write_text(text)
+        run(["xcodebuild", "install", "-project", DEPS / "libdispatch/libdispatch.xcodeproj",
+             "-target", "libfirehose_kernel", "-configuration", "Release", "-sdk", "iphoneos",
+             "-jobs", "3", "ARCHS=" + ARCH, "VALID_ARCHS=" + ARCH, "ONLY_ACTIVE_ARCH=NO",
+             "PRODUCT_NAME=firehose_kernel",
+             "IPHONEOS_DEPLOYMENT_TARGET=18.0", "CODE_SIGNING_ALLOWED=NO",
+             "GCC_TREAT_WARNINGS_AS_ERRORS=NO", "OBJROOT=" + str(BUILD / "firehose/obj"),
+             "SYMROOT=" + str(BUILD / "firehose/sym"), "DSTROOT=" + str(SDK),
+             "FAKEROOT_DIR=" + str(SDK)], cwd=DEPS / "libdispatch", log="firehose.log")
+        firehose = SDK / "usr/local/lib/kernel/libfirehose_kernel.a"
+        assert firehose.is_file(), firehose
+        shutil.copy2(firehose, OUT)
 
     kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
     component_args = {}
     entry_only = sys.argv[1:] == ["board-entry"]
-    for component in (("bsd",) if entry_only else ("iokit", "osfmk", "pexpert")):
+    for component in (("osfmk",) if wi_only else (("bsd",) if entry_only else ("iokit", "osfmk", "pexpert"))):
         target = kernel_obj / component
         directory = target / CONFIG
         directory.mkdir(parents=True, exist_ok=True)
@@ -556,6 +558,15 @@ def build():
             "CURRENT_MACHINE_CONFIG=PLQ110_SMP", "SOURCE=" + str(XNU / component) + "/",
             "TARGET=" + str(target) + "/", "OBJPATH=" + str(kernel_obj),
             "RELATIVE_SOURCE_PATH=" + component + "/"]
+
+    if wi_only:
+        run([sys.executable, ROOT / "smp-gpu-wi/build-object.py", "--xnu", XNU,
+             "--kernel", kernel_obj, "--out", OUT / "smp-gpu-wi",
+             "--make-args", json.dumps(component_args["osfmk"])],
+            env=env, log="smp-gpu-wi-object.log")
+        REPORT["objects"]["work_interval.o"] = audit(OUT / "smp-gpu-wi/work_interval.o")
+        REPORT["status"] = "complete SMP UI/GPU work interval only; no kernel link"
+        return
 
     if entry_only:
         wi = XNU / "bsd/kern/sys_work_interval.c"

@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 UI_SHA256 = "a2b2533ed607f5c3541b1fc3980c76152caac0fe85fc053320e1373705a6e1ef"
 PROFILE_SHA256 = "8425045539f58ba0fec8619dda1865770b3cbb8eba57db966a24316f563736f1"
 OBSERVER_SHA256 = "f88ed0db38955a2f550ffac137a9a1747fb73ce2b30392da6e36ce90fde1a976"
-INC_SHA256 = "cdefb4a6d0e6bdf8375c2dadd357aaa5b19ffff0a22b1a05cb4756eb2f92b9c2"
+INC_SHA256 = "0c29dd18c8f89a8d5fc19f0d035d38b0665f439d6903640595af99168ea8e2c0"
 HEADER_SHA256 = "9ccd97e2e6979c1eee61f18b414216b01c811072ea46f3fa65d947cab24a0208"
 HEADER = '#include <kern/work_interval.h>\n'
 DECL = '#include "Ace6GpuWorkInterval.h"\n'
@@ -71,7 +71,7 @@ def stage(ui_source, profile, out):
               "smp_successful_run": "50576183429", "ui_source_sha256": UI_SHA256,
               "profile_sha256": PROFILE_SHA256, "observer_original_sha256": OBSERVER_SHA256,
               "source": records, "whole_translation_unit": True,
-              "observer_implementation": "same existing observer body included in native work_interval.c",
+              "observer_implementation": "SMP atomic timestamp-pair observer included in native work_interval.c",
               "standalone_observer_object": False, "ui_create_and_workload_functions_unchanged": True,
               "notify": {"gpu_observe_calls": notify.count(CALL), "native_notify_calls": notify.count(NATIVE),
                          "original_id_creator_urgency_checks_preserved": True,

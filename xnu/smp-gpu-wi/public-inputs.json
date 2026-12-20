@@ -1,0 +1,145 @@
+{
+  "format": "Ace6GpuWiCiOverlay/v1",
+  "base_repository": "FengQiuFQ/Maple-RAMiOS-build",
+  "base_revision": "955c2999b469f73f51a545eadd8d11ead0ffcd8c",
+  "base_source_files": {
+    "xnu/build.py": {
+      "bytes": 40262,
+      "sha256": "243ffd3a77bd88d79edc15e06da3183b7fc6d0a7ea20710a44be830efa10be78"
+    },
+    "xnu/sources.json": {
+      "bytes": 940,
+      "sha256": "20d40c15318cdafd762899192f38e440fa3fdba3370410992fb1b24d004a882e"
+    },
+    "xnu/early-console.patch": {
+      "bytes": 4610,
+      "sha256": "8b0761c4499050f5980e8a2cadb1289799d7534b7f1c66cbd234b02d3927decc"
+    },
+    "xnu/smp-next/PLQ110_SMP.h": {
+      "bytes": 700,
+      "sha256": "8425045539f58ba0fec8619dda1865770b3cbb8eba57db966a24316f563736f1"
+    },
+    "xnu/smp-next/install.py": {
+      "bytes": 1149,
+      "sha256": "89019ed59716d07720b6571f628a18594891e09cae80dd3396dd171a6b42e4c8"
+    },
+    "xnu/smp-next/overlay.py": {
+      "bytes": 16682,
+      "sha256": "0d124b689bf937cd532a35c45d32e537a31a07cbe468ce0af8cb013e1cf8d0e0"
+    },
+    "xnu/smp-next/ui-critical-11417.patch": {
+      "bytes": 19176,
+      "sha256": "b3ff95b271e1d3fde2322e6c31f6b19618438395950077ec9a7ca49c3671a384"
+    },
+    "xnu/smp-next/cache-pipt-11417.patch": {
+      "bytes": 2925,
+      "sha256": "7e48caccdd0d43f3468f64bca7cae636e032bf97a4bfb375d56c5a0bfed75245"
+    },
+    "xnu/smp-next/pmap-batch-11417.patch": {
+      "bytes": 569,
+      "sha256": "eec45d563cd5b0bc8096ccc84020e47b46d8db06f630d7899dfe8d19d014c116"
+    }
+  },
+  "source_pins": {
+    "xnu": [
+      "apple-oss-distributions/xnu",
+      "43a90889846e00bfb5cf1d255cdc0a701a1e05a4"
+    ],
+    "TrustCacheHeaders": [
+      "apple-oss-distributions/xnu",
+      "1b191cb58250d0705d8a51287127505aa4bc0789"
+    ],
+    "UniXNU": [
+      "UniXNU/UniXNU",
+      "137740473de6ce9026484f69eb3c5d1703cf77ee"
+    ],
+    "UniXNUNuwa": [
+      "pubglite55/UniXNU-nuwa",
+      "d82fc195e22df547770e56ae16648db91c1be429"
+    ],
+    "libplatform": [
+      "apple-oss-distributions/libplatform",
+      "8b02fc711d41a40477bfe857dd39755f250d1d7e"
+    ],
+    "libdispatch": [
+      "apple-oss-distributions/libdispatch",
+      "934ff27e48ab7a6ee799442c5f19ebbb990567e8"
+    ],
+    "libpthread": [
+      "apple-oss-distributions/libpthread",
+      "1ebf56b3a702df53213c2996e5e128a535d2577e"
+    ],
+    "AvailabilityVersions": [
+      "apple-oss-distributions/AvailabilityVersions",
+      "80d3cf03b6e9a9eebe90be15bea964dfa10c476e"
+    ],
+    "ArmCpu": [
+      "UniXNU/ArmCpu",
+      "5f3702697ed80fd2e98594de1af7e32b4b77b08b"
+    ],
+    "ArmDTPlatform": [
+      "UniXNU/ArmDTPlatform",
+      "e8bd8d5de395c6cbc00d762c1bef57dbd15a448d"
+    ]
+  },
+  "compiler": {
+    "xcode": "16.4 / 16F6",
+    "apple_clang": "17.0.0 / clang-1700.0.13.5",
+    "iphoneos_sdk": "18.5",
+    "architecture": "arm64e",
+    "kernel_abi": 0,
+    "max_cpus": 8,
+    "max_cpu_clusters": 2
+  },
+  "files": {
+    "xnu/smp-gpu-wi/merge.py": {
+      "bytes": 5490,
+      "sha256": "c88641107c6bb7b31841bc5b45ce2cde5da3dc65fe9a4efdaf9b0726cfb0004a"
+    },
+    "xnu/smp-gpu-wi/install.py": {
+      "bytes": 748,
+      "sha256": "4addf9f4f21d858608b5a764b294f6c445ccbd28e948dbbd61bfe6c7f469bfa8"
+    },
+    "xnu/smp-gpu-wi/Ace6GpuWorkInterval.inc": {
+      "bytes": 3568,
+      "sha256": "0c29dd18c8f89a8d5fc19f0d035d38b0665f439d6903640595af99168ea8e2c0"
+    },
+    "xnu/smp-gpu-wi/Ace6GpuWorkInterval.h": {
+      "bytes": 608,
+      "sha256": "9ccd97e2e6979c1eee61f18b414216b01c811072ea46f3fa65d947cab24a0208"
+    },
+    "xnu/smp-gpu-wi/build-object.py": {
+      "bytes": 7049,
+      "sha256": "e32c0b232705bb61c482b72c87996d8bd292a57bf30e2de5d43d21886db85df7"
+    },
+    "xnu/build.py": {
+      "bytes": 40907,
+      "sha256": "1e1689460cfd5c6f55c65e74b43191079b65a3849dc7895e62bd9568850ee829"
+    },
+    ".github/workflows/ace6.yml": {
+      "bytes": 769,
+      "sha256": "1ed2a5762ebdabeff0277b95e874267900a622ea3367d4e8296491753754ce65"
+    },
+    "xnu/smp-gpu-wi/LICENSE.APSL-2.0": {
+      "bytes": 19829,
+      "sha256": "e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b"
+    },
+    "xnu/smp-gpu-wi/LICENSE.BSD-2-Clause-Patent": {
+      "bytes": 2973,
+      "sha256": "bcb6888183d6c53ff5b842eaac24e73a243a83548e0c42f4278afe7b8a84c070"
+    }
+  },
+  "command": "python3 xnu/build.py gpu-wi-smp",
+  "workflow": ".github/workflows/ace6.yml",
+  "trigger": "workflow_dispatch",
+  "checkout_action": "11d5960a326750d5838078e36cf38b85af677262",
+  "artifact_action": "ea165f8d65b6e75b540449e92b4886f43607fa02",
+  "private_inputs": [],
+  "published": false,
+  "dispatched": false,
+  "compiled": false,
+  "kernel_linked": false,
+  "device_executed": false,
+  "reason": "Existing workflow_dispatch entry on default branch; branch-scoped complete SMP WI job",
+  "public_base_commit": "955c2999b469f73f51a545eadd8d11ead0ffcd8c"
+}
