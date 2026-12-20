@@ -380,25 +380,45 @@ extern int proc_selfpid(void);
 #include <console/video_console.h>
 extern struct vc_info vinfo;
 static arm_saved_state_t *ace6_pid1_fb_state;
+static thread_t ace6_pid1_fb_thread;
+static unsigned int ace6_pid1_fb_entries, ace6_pid1_fb_svc, ace6_pid1_fb_unix;
 
 static inline __attribute__((always_inline)) void
-ace6_pid1_fb_stage(arm_saved_state_t *state, unsigned int stage)
+ace6_pid1_fb_put(unsigned int stage)
 {
-	if (state != __atomic_load_n(&ace6_pid1_fb_state, __ATOMIC_RELAXED)) {
-		return;
-	}
+	unsigned int slot = stage % 9;
 	for (unsigned int y = 0; y < 16; y++) {
 		volatile uint32_t *row = (volatile uint32_t *)(vinfo.v_baseaddr +
-		    (vinfo.v_height - 192 + y) * vinfo.v_rowbytes +
-		    (32 + 96 * (stage / 3) + 20 * (stage % 3)) * (vinfo.v_depth >> 3));
+		    (vinfo.v_height - 192 - 16 * (stage / 9) + y) * vinfo.v_rowbytes +
+		    (32 + 96 * (slot / 3) + 20 * (slot % 3)) * (vinfo.v_depth >> 3));
 		for (unsigned int x = 0; x < 16; x++) {
 			row[x] = 0xffffffffu;
 		}
 	}
 	__asm__ volatile("dsb sy" ::: "memory");
 }
+
+static inline __attribute__((always_inline)) void
+ace6_pid1_fb_stage(arm_saved_state_t *state, unsigned int stage)
+{
+	if (state == __atomic_load_n(&ace6_pid1_fb_state, __ATOMIC_RELAXED)) {
+		ace6_pid1_fb_put(stage);
+	}
+}
 #endif
 """)
+    anchor = "\tbool is_user = PSR64_IS_USER(get_saved_state_cpsr(state));\n"
+    replace(variant, anchor, anchor + "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\tif (is_user && thread == __atomic_load_n(&ace6_pid1_fb_thread, __ATOMIC_RELAXED)) {\n"
+            "\t\tif (__atomic_fetch_add(&ace6_pid1_fb_entries, 1u, __ATOMIC_RELAXED) == 0) {\n"
+            "\t\t\tace6_pid1_fb_put(11);\n"
+            "\t\t}\n"
+            "\t\tif (class == ESR_EC_SVC_64 &&\n"
+            "\t\t    __atomic_exchange_n(&ace6_pid1_fb_svc, 1u, __ATOMIC_RELAXED) == 0) {\n"
+            "\t\t\tace6_pid1_fb_put(12);\n"
+            "\t\t}\n"
+            "\t}\n"
+            "#endif\n")
     anchor = "\t/* Inherit the interrupt masks from previous context */\n\tif (SPSR_INTERRUPTS_ENABLED(get_saved_state_cpsr(state))) {\n\t\tml_set_interrupts_enabled(TRUE);\n\t}\n"
     replace(variant, anchor, anchor + "\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
             "\tif (is_user && proc_selfpid() == 1) {\n"
@@ -409,6 +429,7 @@ ace6_pid1_fb_stage(arm_saved_state_t *state, unsigned int stage)
             "\t\tif (n < 8 || (fault && !first_fault)) {\n"
             "\t\t\tif (n == 0 && fault) {\n"
             "\t\t\t\t__atomic_store_n(&ace6_pid1_fb_state, state, __ATOMIC_RELAXED);\n"
+            "\t\t\t\t__atomic_store_n(&ace6_pid1_fb_thread, thread, __ATOMIC_RELAXED);\n"
             "\t\t\t}\n"
             "\t\t\tace6_pid1_fb_stage(state, 0);\n"
             '\t\t\tprintf("ACE6 PID1 EL0 n=%u ec=%u pc=%llx esr=%llx far=%llx spsr=%x\\n",\n'
@@ -417,6 +438,17 @@ ace6_pid1_fb_stage(arm_saved_state_t *state, unsigned int stage)
             "\t\t\t    get_saved_state_cpsr(state));\n"
             "\t\t\tace6_pid1_fb_stage(state, 1);\n"
             "\t\t}\n\t}\n#endif\n")
+    anchor = "\t\tunix_syscall(state, thread, p);\n"
+    replace(variant, anchor,
+            "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\t\tbool ace6_unix_trace = thread ==\n"
+            "\t\t    __atomic_load_n(&ace6_pid1_fb_thread, __ATOMIC_RELAXED) &&\n"
+            "\t\t    __atomic_exchange_n(&ace6_pid1_fb_unix, 1u, __ATOMIC_RELAXED) == 0;\n"
+            "\t\tif (ace6_unix_trace) ace6_pid1_fb_put(13);\n"
+            "#endif\n" + anchor +
+            "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\t\tif (ace6_unix_trace) ace6_pid1_fb_put(14);\n"
+            "#endif\n")
     replace(variant, "\tswitch (class) {\n\tcase ESR_EC_SVC_64:",
             "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
             "\tace6_pid1_fb_stage(state, 2);\n"
@@ -441,10 +473,8 @@ ace6_pid1_fb_stage(arm_saved_state_t *state, unsigned int stage)
             "\thandler(state, esr, fault_addr, fault_code, fault_type, expected_fault_handler);\n"
             "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
             "\tace6_pid1_fb_stage(state, 8);\n"
-            "\tif (state == __atomic_load_n(&ace6_pid1_fb_state, __ATOMIC_RELAXED)) {\n"
-            "\t\t__atomic_store_n(&ace6_pid1_fb_state, NULL, __ATOMIC_RELAXED);\n"
-            "\t}\n"
             "\tif (ace6_trace) printf(\"ACE6 PID1 IABORT handler returned\\n\");\n"
+            "\tace6_pid1_fb_stage(state, 9);\n"
             "#endif\n")
     anchor = ("handle_user_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_addr,\n"
               "    fault_status_t fault_code, vm_prot_t fault_type, expected_fault_handler_t expected_fault_handler)\n{\n")
@@ -479,6 +509,17 @@ ace6_pid1_fb_stage(arm_saved_state_t *state, unsigned int stage)
             "\t\t\t\tace6_pid1_fb_stage(state, 7);\n"
             "\t\t\t\tif (ace6_trace) printf(\"ACE6 PID1 IABORT vm_fault return=%d\\n\", result);\n"
             "#endif\n")
+    text = variant.read_text()
+    tail = text.index("\n}", text.index("\nsleh_synchronous(arm_context_t *context,"))
+    text = text[:tail] + """
+#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)
+	ace6_pid1_fb_stage(state, 10);
+	if (state == __atomic_load_n(&ace6_pid1_fb_state, __ATOMIC_RELAXED)) {
+		__atomic_store_n(&ace6_pid1_fb_state, NULL, __ATOMIC_RELAXED);
+	}
+#endif
+""" + text[tail:]
+    variant.write_text(text)
     board_bsd_object(kernel, source, variant, suffix=".pid1", component="osfmk")
     shutil.copy2(variant, OUT / variant.name)
     quiet = BUILD / "sleh.pid1.fb.c"
