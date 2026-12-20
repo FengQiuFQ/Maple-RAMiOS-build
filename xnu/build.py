@@ -653,7 +653,7 @@ def build():
 
     kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
     component_args = {}
-    entry_only = sys.argv[1:] == ["board-entry"]
+    entry_only = sys.argv[1:] in (["board-entry"], ["union"])
     for component in (("bsd", "osfmk") if entry_only else ("iokit", "osfmk", "pexpert")):
         target = kernel_obj / component
         directory = target / CONFIG
@@ -668,6 +668,25 @@ def build():
             "CURRENT_MACHINE_CONFIG=PLQ110_SMP", "SOURCE=" + str(XNU / component) + "/",
             "TARGET=" + str(target) + "/", "OBJPATH=" + str(kernel_obj),
             "RELATIVE_SOURCE_PATH=" + component + "/"]
+
+    if sys.argv[1:] == ["union"]:
+        patch = ROOT / "union-enumeration.patch"
+        run(["git", "apply", patch], cwd=XNU, log="union-patch.log")
+        REPORT["union_patch_sha256"] = hashlib.sha256(patch.read_bytes()).hexdigest()
+        run(["make", "vfs_attrlist.o", "vfs_lookup.o", "vfs_syscalls.o",
+             *component_args["bsd"]], cwd=kernel_obj / "bsd" / CONFIG,
+            env=env, log="union-objects.log")
+        for name in ("vfs_attrlist", "vfs_lookup"):
+            original = kernel_obj / "bsd" / CONFIG / (name + ".o")
+            target = OUT / (name + ".plq110.union.o")
+            shutil.copy2(original, target)
+            REPORT["objects"][target.name] = audit(target)
+        board_fsgetpath_probe(XNU, kernel_obj)
+        for name in ("vfs_attrlist", "vfs_lookup", "vfs_syscalls"):
+            source = XNU / "bsd/vfs" / (name + ".c")
+            REPORT.setdefault("union_sources", {})[name] = hashlib.sha256(source.read_bytes()).hexdigest()
+        REPORT["status"] = "PLQ110 SMP union enumeration objects; no kernel link or hardware run"
+        return
 
     if entry_only:
         wi = XNU / "bsd/kern/sys_work_interval.c"

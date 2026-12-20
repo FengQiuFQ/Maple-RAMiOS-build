@@ -1,0 +1,185 @@
+--- a/bsd/vfs/vfs_attrlist.c
++++ b/bsd/vfs/vfs_attrlist.c
+@@ -4178,10 +4178,22 @@
+ 
+ 	*retval = 0;
+ 
++#if CONFIG_UNION_MOUNTS
++acquire_directory:
++#endif
+ 	error = fp_getfvp(p, uap->dirfd, &fp, &dvp);
+ 	if (error) {
+ 		return error;
+ 	}
++#if CONFIG_UNION_MOUNTS
++	/* Serialize descriptor replacement with getdirentries and lseek. */
++	vn_offset_lock(fp->fp_glob);
++	if (fp_get_data(fp) != dvp) {
++		vn_offset_unlock(fp->fp_glob);
++		file_drop(uap->dirfd);
++		goto acquire_directory;
++	}
++#endif
+ 
+ 	count = 0;
+ 	fvdata = NULL;
+@@ -4280,6 +4292,9 @@
+ 
+ 	FV_LOCK(fvdata);
+ 
++#if CONFIG_UNION_MOUNTS
++unionread:
++#endif
+ 	/*
+ 	 * getattrlistbulk(2) maintains its offset in fv_offset. However
+ 	 * if the offset in the file glob is set (or reset) to 0, the directory
+@@ -4372,6 +4387,63 @@
+ 		ut->uu_flag &= ~UT_KERN_RAGE_VNODES;
+ 	}
+ 
++#if CONFIG_UNION_MOUNTS
++	/* Match getdirentriesattr: consume the upper directory before moving
++	 * this open descriptor to the corresponding lower union directory.
++	 * Snapshot enumeration must stay on the requested snapshot directory.
++	 * Recheck lower-directory access before publishing the new vnode.
++	 */
++	if (!error && !count && eofflag &&
++	    !(uap->options & FSOPT_LIST_SNAPSHOT) &&
++	    (dvp->v_mount->mnt_flag & MNT_UNION)) {
++		vnode_t uvp;
++		const int open_flags = fp->fp_glob->fg_flag;
++		int union_error = lookup_traverse_union(dvp, &uvp, ctx);
++		if (!union_error) {
++			if (uvp->v_type != VDIR) {
++				union_error = ENOTDIR;
++			}
++#if CONFIG_MACF
++			if (!union_error) {
++				union_error = mac_vnode_check_open(ctx, uvp, open_flags);
++			}
++			if (!union_error) {
++				union_error = mac_vnode_check_readdir(ctx, uvp);
++			}
++#endif
++			if (!union_error) {
++				union_error = vnode_authorize(uvp, NULL, action, ctx);
++			}
++			if (!union_error) {
++				union_error = vnode_ref_ext(uvp, fp->fp_glob->fg_flag & O_EVTONLY, 0);
++				if (!union_error) {
++					union_error = VNOP_OPEN(uvp, open_flags, ctx);
++					if (union_error) {
++						vnode_rele_internal(uvp, open_flags & O_EVTONLY, 0, 0);
++					}
++				}
++			}
++			if (!union_error) {
++				fp_set_data(fp, uvp);
++				(void)VNOP_CLOSE(dvp, open_flags, ctx);
++				fp->fp_glob->fg_offset = 0;
++				vnode_rele_internal(dvp, fp->fp_glob->fg_flag & O_EVTONLY, 0, 0);
++				vnode_put(dvp);
++				dvp = uvp;
++				/* The existing zero-offset path discards upper EOF and
++				 * buffered dirents before constructing the lower UIO. */
++				goto unionread;
++			}
++			vnode_put(uvp);
++		}
++		/* No corresponding lower directory is ordinary end-of-directory;
++		 * other failures must not silently hide lower entries. */
++		if (union_error != ENOENT) {
++			error = union_error;
++		}
++	}
++#endif
++
+ 	if (count) {
+ 		fvdata->fv_offset = uio_offset(auio);
+ 		fp->fp_glob->fg_offset = fvdata->fv_offset;
+@@ -4391,6 +4463,9 @@
+ 		vnode_put(dvp);
+ 	}
+ 
++#if CONFIG_UNION_MOUNTS
++	vn_offset_unlock(fp->fp_glob);
++#endif
+ 	file_drop(uap->dirfd);
+ 
+ 	return error;
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -1663,7 +1663,16 @@
+ 	nd.ni_dvp = dvp->v_mount->mnt_vnodecovered;
+ 	error = namei(&nd);
+ 	if (error == 0) {
+-		*new_dvp = nd.ni_vp;
++		/*
++		 * Only a directory below can hold the name: the base system keeps a symlink where the
++		 * mounted system has a framework directory, and searching that symlink gave ENOTDIR.
++		 */
++		if (nd.ni_vp->v_type != VDIR) {
++			vnode_put(nd.ni_vp);
++			error = ENOENT;
++		} else {
++			*new_dvp = nd.ni_vp;
++		}
+ 	}
+ 	nameidone(&nd);
+ done:
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -10658,20 +10658,48 @@
+ 	if ((user_ssize_t)bufsize == uio_resid(auio) &&
+ 	    (vp->v_mount->mnt_flag & MNT_UNION)) {
+ 		vnode_t uvp;
+-
+-		if (lookup_traverse_union(vp, &uvp, &context) == 0) {
+-			if (vnode_ref(uvp) == 0) {
++		int lower_error = lookup_traverse_union(vp, &uvp, &context);
++
++		if (lower_error == 0) {
++			const int open_flags = fp->fp_glob->fg_flag;
++			error = vnode_isdir(uvp) ? 0 : ENOTDIR;
++#if CONFIG_MACF
++			if (!error) {
++				error = mac_vnode_check_open(&context, uvp, open_flags);
++			}
++#endif
++			if (!error) {
++				error = vnode_authorize(uvp, NULL, KAUTH_VNODE_LIST_DIRECTORY, &context);
++			}
++			if (!error) {
++				error = vnode_ref(uvp);
++				if (!error) {
++					error = VNOP_OPEN(uvp, open_flags, &context);
++					if (error) {
++						vnode_rele(uvp);
++					}
++				}
++			}
++			if (!error) {
+ 				fp_set_data(fp, uvp);
++				(void)VNOP_CLOSE(vp, open_flags, &context);
+ 				fp->fp_glob->fg_offset = 0;
+ 				vnode_rele(vp);
+ 				vnode_put(vp);
+ 				vp = uvp;
+ 				goto unionread;
+ 			} else {
+-				/* could not get a ref, can't replace in fd */
++				/* Keep the current descriptor when the lower open fails. */
+ 				vnode_put(uvp);
+ 			}
+-		}
++		} else if (lower_error != ENOENT) {
++			error = lower_error;
++		}
++	}
++	/* An upper batch is not the end of the combined directory. */
++	if (*eofflag && (vp->v_mount->mnt_flag & MNT_UNION) &&
++	    (user_ssize_t)bufsize != uio_resid(auio)) {
++		*eofflag = 0;
+ 	}
+ #endif /* CONFIG_UNION_MOUNTS */
+ 
