@@ -349,6 +349,8 @@ def board_pid1_probe(xnu, kernel):
     source = xnu / "bsd/dev/arm/systemcalls.c"
     variant = BUILD / "systemcalls.pid1.c"
     shutil.copyfile(source, variant)
+    replace(variant, "extern void\nunix_syscall(",
+            "extern void ace6_usb_candidate_report(void);\n\nextern void\nunix_syscall(")
     replace(variant, "\tpid = proc_pid(proc);\n",
             "\tpid = proc_pid(proc);\n"
             "\tstatic unsigned ace6_pid1_calls;\n"
@@ -356,6 +358,7 @@ def board_pid1_probe(xnu, kernel):
             "\t    __atomic_add_fetch(&ace6_pid1_calls, 1u, __ATOMIC_RELAXED) : 0;\n"
             "\tif (ace6_pid1_sample && ace6_pid1_sample <= 12) {\n"
             '\t\tprintf("ACE6 PID1 syscall enter n=%u code=%u\\n", ace6_pid1_sample, code);\n'
+            "\t\tif (code == 427) ace6_usb_candidate_report();\n"
             "\t}\n")
     replace(variant, "#if CONFIG_MACF\nskip_syscall:\n#endif /* CONFIG_MACF */\n\n\tunix_syscall_kprintf(",
             "#if CONFIG_MACF\nskip_syscall:\n#endif /* CONFIG_MACF */\n\n"
@@ -385,6 +388,59 @@ def board_pid1_probe(xnu, kernel):
             "\t\t\t    get_saved_state_cpsr(state));\n"
             "\t\t}\n\t}\n#endif\n")
     board_bsd_object(kernel, source, variant, suffix=".pid1", component="osfmk")
+
+
+def board_fsgetpath_probe(xnu, kernel):
+    source = xnu / "bsd/vfs/vfs_syscalls.c"
+    variant = BUILD / "vfs_syscalls.pid1.c"
+    text = source.read_text()
+    start = text.index("int\nfsgetpath_internal(")
+    end = text.index("\n}\n", start) + 3
+    body = text[start:end]
+    edits = {
+        "\tunsigned int retries = 0x10;\n":
+            "\tunsigned int retries = 0x10;\n\tbool ace6_pid1 = proc_selfpid() == 1;\n",
+        "retry:\n":
+            'retry:\n\tif (ace6_pid1) printf("ACE6 fsgetpath: mount lookup enter fsid=%x objid=%llx\\n", '
+            "volfs_id, (unsigned long long)objid);\n",
+        "\n#if CONFIG_UNION_MOUNTS\nunionget:\n":
+            '\n\tif (ace6_pid1) printf("ACE6 fsgetpath: mount lookup returned flags=%x fsid=%x\\n", '
+            "mp->mnt_flag, mp->mnt_vfsstat.f_fsid.val[0]);\n\n#if CONFIG_UNION_MOUNTS\nunionget:\n",
+        "\tif (objid == 2) {\n":
+            '\tif (ace6_pid1) printf("ACE6 fsgetpath: vnode get enter objid=%llx\\n", '
+            "(unsigned long long)objid);\n\tif (objid == 2) {\n",
+        "\n#if CONFIG_UNION_MOUNTS\n\tif (error == ENOENT":
+            '\n\tif (ace6_pid1) printf("ACE6 fsgetpath: vnode get returned error=%d\\n", error);\n'
+            "\n#if CONFIG_UNION_MOUNTS\n\tif (error == ENOENT",
+        "\terror = mac_vnode_check_fsgetpath(ctx, vp);\n":
+            '\tif (ace6_pid1) printf("ACE6 fsgetpath: MAC enter\\n");\n'
+            "\terror = mac_vnode_check_fsgetpath(ctx, vp);\n"
+            '\tif (ace6_pid1) printf("ACE6 fsgetpath: MAC returned error=%d\\n", error);\n',
+        "\terror = build_path(vp, buf, (int)bufsize, &length, bpflags, ctx);\n":
+            '\tif (ace6_pid1) printf("ACE6 fsgetpath: build_path enter flags=%x\\n", bpflags);\n'
+            "\terror = build_path(vp, buf, (int)bufsize, &length, bpflags, ctx);\n"
+            '\tif (ace6_pid1) printf("ACE6 fsgetpath: build_path returned error=%d\\n", error);\n',
+    }
+    for old, new in edits.items():
+        assert body.count(old) == 1, old
+        body = body.replace(old, new)
+    text = text[:start] + body + text[end:]
+    start = text.index("static int\nfsgetpath_extended(")
+    end = text.index("\n}\n", start) + 3
+    body = text[start:end]
+    old = "\tif ((error = copyin(user_fsid, (caddr_t)&fsid, sizeof(fsid)))) {\n"
+    assert body.count(old) == 1
+    body = body.replace(old, '\tif (proc_selfpid() == 1) printf("ACE6 fsgetpath: copyin enter\\n");\n' + old)
+    old = "\tAUDIT_ARG(value32, fsid.val[0]);\n"
+    assert body.count(old) == 1
+    body = body.replace(old, '\tif (proc_selfpid() == 1) printf("ACE6 fsgetpath: copyin returned fsid=%x.%x objid=%llx\\n", '
+                        "fsid.val[0], fsid.val[1], (unsigned long long)objid);\n" + old)
+    old = "\terror = copyout((caddr_t)realpath, buf, length);\n"
+    assert body.count(old) == 1
+    body = body.replace(old, '\tif (proc_selfpid() == 1) printf("ACE6 fsgetpath: copyout enter length=%d\\n", length);\n'
+                        + old + '\tif (proc_selfpid() == 1) printf("ACE6 fsgetpath: copyout returned error=%d\\n", error);\n')
+    variant.write_text(text[:start] + body + text[end:])
+    board_bsd_object(kernel, source, variant, suffix=".pid1")
 
 
 def build():
@@ -620,7 +676,7 @@ def build():
                 "\t\tif ((create_params.wicp_create_flags & WORK_INTERVAL_TYPE_MASK) != WORK_INTERVAL_TYPE_CA_CLIENT &&\n"
                 "\t\t    (error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {\n")
         run(["make", "bsd_init.o", "kern_exec.o", "vm_unix.o", "kern_sig.o", "systemcalls.o",
-             "sys_work_interval.o", *component_args["bsd"]],
+             "sys_work_interval.o", "vfs_syscalls.o", *component_args["bsd"]],
             cwd=kernel_obj / "bsd" / CONFIG, env=env, log="board-entry.log")
         board_bsd_objects(XNU, kernel_obj)
         mach = kernel_obj / "osfmk" / CONFIG / "mach"
@@ -632,6 +688,7 @@ def build():
         run(["make", "sleh.o", *component_args["osfmk"]],
             cwd=kernel_obj / "osfmk" / CONFIG, env=env, log="sleh-original.log")
         board_pid1_probe(XNU, kernel_obj)
+        board_fsgetpath_probe(XNU, kernel_obj)
         wi_object = kernel_obj / "bsd" / CONFIG / "sys_work_interval.o"
         shutil.copy2(wi_object, OUT / "sys_work_interval.ca_client.o")
         REPORT["objects"]["sys_work_interval.ca_client.o"] = audit(OUT / "sys_work_interval.ca_client.o")
