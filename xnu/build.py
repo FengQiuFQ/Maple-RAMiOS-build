@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import struct
@@ -373,7 +374,31 @@ def board_pid1_probe(xnu, kernel):
     variant = BUILD / "sleh.pid1.c"
     shutil.copyfile(source, variant)
     replace(variant, "extern void current_cached_proc_cred_update(void);\n",
-            "extern void current_cached_proc_cred_update(void);\nextern int proc_selfpid(void);\n")
+            """extern void current_cached_proc_cred_update(void);
+extern int proc_selfpid(void);
+#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)
+#include <console/video_console.h>
+extern struct vc_info vinfo;
+static arm_saved_state_t *ace6_pid1_fb_state;
+
+static inline __attribute__((always_inline)) void
+ace6_pid1_fb_stage(arm_saved_state_t *state, unsigned int stage)
+{
+	if (state != __atomic_load_n(&ace6_pid1_fb_state, __ATOMIC_RELAXED)) {
+		return;
+	}
+	for (unsigned int y = 0; y < 16; y++) {
+		volatile uint32_t *row = (volatile uint32_t *)(vinfo.v_baseaddr +
+		    (vinfo.v_height - 192 + y) * vinfo.v_rowbytes +
+		    (32 + 96 * (stage / 3) + 20 * (stage % 3)) * (vinfo.v_depth >> 3));
+		for (unsigned int x = 0; x < 16; x++) {
+			row[x] = 0xffffffffu;
+		}
+	}
+	__asm__ volatile("dsb sy" ::: "memory");
+}
+#endif
+""")
     anchor = "\t/* Inherit the interrupt masks from previous context */\n\tif (SPSR_INTERRUPTS_ENABLED(get_saved_state_cpsr(state))) {\n\t\tml_set_interrupts_enabled(TRUE);\n\t}\n"
     replace(variant, anchor, anchor + "\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
             "\tif (is_user && proc_selfpid() == 1) {\n"
@@ -382,16 +407,30 @@ def board_pid1_probe(xnu, kernel):
             "\t\tbool fault = class == ESR_EC_IABORT_EL0 || class == ESR_EC_DABORT_EL0;\n"
             "\t\tunsigned first_fault = fault ? __atomic_exchange_n(&fault_seen, 1u, __ATOMIC_RELAXED) : 1u;\n"
             "\t\tif (n < 8 || (fault && !first_fault)) {\n"
+            "\t\t\tif (n == 0 && fault) {\n"
+            "\t\t\t\t__atomic_store_n(&ace6_pid1_fb_state, state, __ATOMIC_RELAXED);\n"
+            "\t\t\t}\n"
+            "\t\t\tace6_pid1_fb_stage(state, 0);\n"
             '\t\t\tprintf("ACE6 PID1 EL0 n=%u ec=%u pc=%llx esr=%llx far=%llx spsr=%x\\n",\n'
             "\t\t\t    n, class, (unsigned long long)get_saved_state_pc(state),\n"
             "\t\t\t    (unsigned long long)esr, (unsigned long long)far,\n"
             "\t\t\t    get_saved_state_cpsr(state));\n"
+            "\t\t\tace6_pid1_fb_stage(state, 1);\n"
             "\t\t}\n\t}\n#endif\n")
+    replace(variant, "\tswitch (class) {\n\tcase ESR_EC_SVC_64:",
+            "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\tace6_pid1_fb_stage(state, 2);\n"
+            "#endif\n"
+            "\tswitch (class) {\n\tcase ESR_EC_SVC_64:")
     replace(variant,
             "\tinspect_abort(ESR_ISS(esr), &fault_code, &fault_type);\n"
             "\thandler(state, esr, fault_addr, fault_code, fault_type, expected_fault_handler);\n",
+            "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\tace6_pid1_fb_stage(state, 3);\n"
+            "#endif\n"
             "\tinspect_abort(ESR_ISS(esr), &fault_code, &fault_type);\n"
             "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\tace6_pid1_fb_stage(state, 4);\n"
             "\tstatic unsigned ace6_first_iabort;\n"
             "\tbool ace6_trace = ESR_EC(esr) == ESR_EC_IABORT_EL0 &&\n"
             "\t    proc_selfpid() == 1 &&\n"
@@ -401,7 +440,16 @@ def board_pid1_probe(xnu, kernel):
             "#endif\n"
             "\thandler(state, esr, fault_addr, fault_code, fault_type, expected_fault_handler);\n"
             "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\tace6_pid1_fb_stage(state, 8);\n"
+            "\tif (state == __atomic_load_n(&ace6_pid1_fb_state, __ATOMIC_RELAXED)) {\n"
+            "\t\t__atomic_store_n(&ace6_pid1_fb_state, NULL, __ATOMIC_RELAXED);\n"
+            "\t}\n"
             "\tif (ace6_trace) printf(\"ACE6 PID1 IABORT handler returned\\n\");\n"
+            "#endif\n")
+    anchor = ("handle_user_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_addr,\n"
+              "    fault_status_t fault_code, vm_prot_t fault_type, expected_fault_handler_t expected_fault_handler)\n{\n")
+    replace(variant, anchor, anchor + "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\tace6_pid1_fb_stage(state, 5);\n"
             "#endif\n")
     replace(variant, "\tthread_t                   thread   = current_thread();\n\n"
             "\t(void)expected_fault_handler;\n",
@@ -420,6 +468,7 @@ def board_pid1_probe(xnu, kernel):
             "\t\t\t\t    /* change_wiring */ FALSE, VM_KERN_MEMORY_NONE, THREAD_ABORTSAFE,\n"
             "\t\t\t\t    /* caller_pmap */ NULL, /* caller_pmap_addr */ 0);\n",
             "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\t\t\t\tace6_pid1_fb_stage(state, 6);\n"
             "\t\t\t\tif (ace6_trace) printf(\"ACE6 PID1 IABORT vm_fault enter addr=%llx\\n\",\n"
             "\t\t\t\t    (unsigned long long)vm_fault_addr);\n"
             "#endif\n"
@@ -427,9 +476,20 @@ def board_pid1_probe(xnu, kernel):
             "\t\t\t\t    /* change_wiring */ FALSE, VM_KERN_MEMORY_NONE, THREAD_ABORTSAFE,\n"
             "\t\t\t\t    /* caller_pmap */ NULL, /* caller_pmap_addr */ 0);\n"
             "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\t\t\t\tace6_pid1_fb_stage(state, 7);\n"
             "\t\t\t\tif (ace6_trace) printf(\"ACE6 PID1 IABORT vm_fault return=%d\\n\", result);\n"
             "#endif\n")
     board_bsd_object(kernel, source, variant, suffix=".pid1", component="osfmk")
+    shutil.copy2(variant, OUT / variant.name)
+    quiet = BUILD / "sleh.pid1.fb.c"
+    quiet_text, count = re.subn(
+        r'\t*(?:if \(ace6_trace\) )?printf\("ACE6 PID1 (?:EL0|IABORT)[^;]*;\n',
+        "", variant.read_text())
+    assert count == 6, count
+    quiet.write_text(quiet_text.replace("\tbool ace6_trace =",
+                                        "\tbool __attribute__((unused)) ace6_trace ="))
+    board_bsd_object(kernel, source, quiet, suffix=".pid1.fb", component="osfmk")
+    shutil.copy2(quiet, OUT / quiet.name)
 
 
 def board_pan_objects(xnu, kernel):
