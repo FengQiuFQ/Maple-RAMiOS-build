@@ -210,9 +210,10 @@ def stage(xnu, armcpu_source, out):
     target.write_text(armcpu(before), encoding='utf-8', newline='\n')
     originals['ArmCpu/ArmCpu.cpp'] = before
     shutil.copy2(armcpu_source.with_name('ArmCpuSleep.h'), target.with_name('ArmCpuSleep.h'))
+    patch_root = subprocess.check_output(['git', '-C', str(xnu), 'rev-parse', '--show-toplevel'], text=True).strip()
     for patch in ('ui-critical-11417.patch', 'cache-pipt-11417.patch', 'pmap-batch-11417.patch'):
         subprocess.run(['git', 'apply', '--unsafe-paths', '--directory=' + str(source / 'xnu'),
-                        str(HERE / patch)], check=True)
+                        str(HERE / patch)], cwd=patch_root, check=True)
     patch = []
     for path, before in originals.items():
         data = (source / path).read_bytes()
