@@ -516,7 +516,8 @@ def build():
 
     kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
     component_args = {}
-    entry_only = sys.argv[1:] == ["board-entry"]
+    gpu_only = sys.argv[1:] == ["board-a830"]
+    entry_only = gpu_only or sys.argv[1:] == ["board-entry"]
     for component in (("bsd",) if entry_only else ("iokit", "osfmk", "pexpert")):
         target = kernel_obj / component
         directory = target / CONFIG
@@ -531,6 +532,15 @@ def build():
             "CURRENT_MACHINE_CONFIG=PLQ110_SMP", "SOURCE=" + str(XNU / component) + "/",
             "TARGET=" + str(target) + "/", "OBJPATH=" + str(kernel_obj),
             "RELATIVE_SOURCE_PATH=" + component + "/"]
+
+    if gpu_only:
+        run(["make", "kern_clock.o", *component_args["bsd"]],
+            cwd=kernel_obj / "bsd" / CONFIG, env=env, log="kern-clock.log")
+        run([sys.executable, ROOT / "a830-smp/prepare.py"], log="a830-fetch.log")
+        run([sys.executable, ROOT / "a830-smp/apple-build.py", "--root", ROOT,
+             "--source", DEPS / "a830", "--out", OUT / "a830"], log="a830-build.log")
+        REPORT["status"] = "SMP A830 object subset only; no kernel link"
+        return
 
     if entry_only:
         run(["make", "bsd_init.o", "kern_exec.o", "vm_unix.o", *component_args["bsd"]],
