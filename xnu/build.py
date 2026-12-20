@@ -414,8 +414,10 @@ def build():
                  "native-at-par-sync"):
         patch = DEPS / "UniXNUNuwa/patches/xnu-11417" / (name + ".patch")
         run(["git", "apply", patch], cwd=XNU, log=name + ".log")
-    run(["git", "apply", ROOT / "early-console.patch"], cwd=XNU, log="early-console.log")
-    shutil.copy2(ROOT / "early-console.patch", OUT)
+    early_console = BUILD / "smp-next-early-console.patch"
+    early_console.write_text((ROOT / "early-console.patch").read_text().replace("PLQ110_CPU0", "PLQ110_SMP"))
+    run(["git", "apply", early_console], cwd=XNU, log="early-console.log")
+    shutil.copy2(early_console, OUT / "early-console.patch")
     if ARCH == "arm64e":
         fileset_provider(XNU)
         cpu0_pac(XNU)
@@ -596,6 +598,8 @@ def build():
             elif not value.startswith("-W") and value not in ("-MD", "-MP"):
                 command.append(value)
             index += 1
+        if component == "ArmCpu":
+            command += ["-D", "MACH_KERNEL_PRIVATE"]
         command += ["-I", str(XNU / "osfmk"), "-Wall", "-Wextra", "-Werror",
                     "-Wno-unused-parameter", "-Wno-c99-designator", "-Wno-reorder-init-list",
                     "-Wno-deprecated-enum-enum-conversion"]
