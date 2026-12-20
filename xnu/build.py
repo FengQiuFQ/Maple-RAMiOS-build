@@ -623,6 +623,12 @@ def build():
              "sys_work_interval.o", *component_args["bsd"]],
             cwd=kernel_obj / "bsd" / CONFIG, env=env, log="board-entry.log")
         board_bsd_objects(XNU, kernel_obj)
+        mach = kernel_obj / "osfmk" / CONFIG / "mach"
+        mach.mkdir(exist_ok=True)
+        run(["make", "-f", XNU / "osfmk/mach/Makefile", "do_build_all",
+             *component_args["osfmk"], "SOURCE=" + str(XNU / "osfmk/mach") + "/",
+             "RELATIVE_SOURCE_PATH=osfmk/mach"],
+            cwd=mach, env=env, log="mach-mig.log")
         run(["make", "sleh.o", *component_args["osfmk"]],
             cwd=kernel_obj / "osfmk" / CONFIG, env=env, log="sleh-original.log")
         board_pid1_probe(XNU, kernel_obj)
