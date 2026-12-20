@@ -283,6 +283,10 @@ def build():
     # pulling in any other development option.
     replace(machine_config, "#  FILESYS_RELEASE= [ FILESYS_BASE ]",
             "#  FILESYS_RELEASE= [ FILESYS_BASE config_union_mounts ]")
+    if sys.argv[1:] == ["tc-second-static"]:
+        replace(machine_config,
+                "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root reslide_shared_cache ]",
+                "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root reslide_shared_cache second_static_trust_cache ]")
     with machine_config.open("a") as output:
         output.write("\noptions CONFIG_UBSAN_MINIMAL # <config_ubsan_minimal>\n")
     shutil.copy2(machine_config, OUT)
@@ -419,6 +423,28 @@ def build():
     (OUT / "make-arguments.json").write_text(json.dumps(common, indent=2) + "\n")
     run(["make", "exporthdrs", *common], cwd=XNU, env=env, log="exporthdrs.log")
     run(["make", "installhdrs", *common], cwd=XNU, env=env, log="installhdrs.log")
+    if sys.argv[1:] == ["tc-second-static"]:
+        kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
+        directory = kernel_obj / "bsd" / CONFIG
+        directory.mkdir(parents=True, exist_ok=True)
+        conf_env = env | {"SRCROOT": str(XNU), "OBJROOT": str(OBJ),
+                          "SOURCE": str(XNU / "bsd/conf") + "/"}
+        run([XNU / "SETUP/config/doconf", "-c", "-cpu", "arm64", "-soc", "plq110_smp",
+             "-platform", "iPhoneOS", "-d", directory, "-s", XNU / "bsd/conf",
+             "-m", XNU / "config", CONFIG], cwd=XNU, env=conf_env, log="bsd-config.log")
+        args = [*common, "SRCROOT=" + str(XNU), "CURRENT_KERNEL_CONFIG=" + CONFIG,
+                "CURRENT_ARCH_CONFIG=ARM64", "CURRENT_MACHINE_CONFIG=PLQ110_SMP",
+                "SOURCE=" + str(XNU / "bsd") + "/", "TARGET=" + str(kernel_obj / "bsd") + "/",
+                "OBJPATH=" + str(kernel_obj), "RELATIVE_SOURCE_PATH=bsd/"]
+        run(["make", "kern_trustcache.o", *args], cwd=directory, env=env,
+            log="kern_trustcache.log")
+        for name in ("kern_trustcache.o", "kern_trustcache.o.json"):
+            shutil.copy2(directory / name, OUT / name)
+        REPORT["objects"]["kern_trustcache.o"] = audit(OUT / "kern_trustcache.o")
+        run(["xcrun", "nm", "-a", OUT / "kern_trustcache.o"], log="kern_trustcache.nm.txt")
+        run(["xcrun", "otool", "-tvV", OUT / "kern_trustcache.o"], log="kern_trustcache.disasm.txt")
+        REPORT["status"] = "PLQ110 RELEASE second static trust-cache single object; no kernel link"
+        return
     # Use libdispatch's real kernel logging target, with the exported XNU SDK.
     firehose_config = DEPS / "libdispatch/xcodeconfig/libfirehose_kernel.xcconfig"
     text = firehose_config.read_text().replace(

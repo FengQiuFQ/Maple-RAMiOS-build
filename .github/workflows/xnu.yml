@@ -1,8 +1,8 @@
-name: Ace 6 XNU SMP 6+2 integration
+name: Ace 6 PLQ110 second static trust-cache object
 on:
   workflow_dispatch:
   push:
-    branches: [ace6-smp-ui-next]
+    branches: [ace6-tc-second-static]
     paths: ['xnu/**', '.github/workflows/xnu.yml']
 permissions:
   contents: read
@@ -21,12 +21,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Build independent arm64e SMP kernel and UI scheduler
-        run: python3 xnu/build.py
+      - name: Build PLQ110 second static trust-cache object
+        run: python3 xnu/build.py tc-second-static
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ace6-xnu-11417-smp-${{ matrix.arch }}
+          name: ace6-plq110-second-static-tc-${{ matrix.arch }}
           path: xnu/out/
           if-no-files-found: error
           retention-days: 7
