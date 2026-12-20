@@ -2,7 +2,7 @@ name: Ace 6 SMP 6+2 storage and launch objects
 on:
   workflow_dispatch:
   push:
-    branches: [main/smp-board-entry]
+    branches: [ace6-smp-entry]
     paths: ['xnu/**', '.github/workflows/xnu.yml']
 permissions:
   contents: read
