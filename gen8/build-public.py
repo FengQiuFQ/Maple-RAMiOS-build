@@ -346,6 +346,19 @@ def compile_graphics(native, mesa, dest):
         assert "end" in code and "???" not in code
 
 
+def compile_host_driver(native, mesa, dest, driver):
+    build = dest.parent / "mesa-host"
+    run(["meson", "setup", build, mesa, *MESA_OPTIONS])
+    disasm = build / "src/freedreno/isa/ir3-disasm"
+    run(["ninja", "-j3", "-C", build, *ARCHIVES, "src/freedreno/isa/ir3-disasm"])
+    exe = dest.parent / driver.stem
+    run(["clang++", *air_flags(native, mesa, build), driver,
+         *(native / "cpp/air-to-nir/src" / file for file in AIR_SOURCES),
+         *(build / archive for archive in ARCHIVES), "-lpthread", "-lm", "-lz",
+         *shlex.split(output(["pkg-config", "--libs", "libzstd"])), "-o", exe])
+    return exe, disasm
+
+
 def compile_sampler(native, mesa, dest):
     here = Path(__file__).parent
     out = dest / "sampler"
@@ -353,15 +366,7 @@ def compile_sampler(native, mesa, dest):
     run(["xcrun", "clang", "-target", "arm64-apple-macos15.0", "-x", "ir",
          "-c", "-emit-llvm", "-Wno-override-module", here / "sampler-word.ll",
          "-o", out / "sampler-word.bc"])
-    build = dest.parent / "mesa-host"
-    run(["meson", "setup", build, mesa, *MESA_OPTIONS])
-    disasm = build / "src/freedreno/isa/ir3-disasm"
-    run(["ninja", "-j3", "-C", build, *ARCHIVES, "src/freedreno/isa/ir3-disasm"])
-    exe = dest.parent / "compile-sampler"
-    run(["clang++", *air_flags(native, mesa, build), here / "compile-sampler.cpp",
-         *(native / "cpp/air-to-nir/src" / file for file in AIR_SOURCES),
-         *(build / archive for archive in ARCHIVES), "-lpthread", "-lm", "-lz",
-         *shlex.split(output(["pkg-config", "--libs", "libzstd"])), "-o", exe])
+    exe, disasm = compile_host_driver(native, mesa, dest, here / "compile-sampler.cpp")
     run([exe, out], log=out / "compile.log")
     for name in ("sampler_raw", "sampler_listed", "sampler_mixed"):
         code = output([disasm, "-c", "44050000", out / (name + ".ir3.bin")])
@@ -369,7 +374,31 @@ def compile_sampler(native, mesa, dest):
         assert "end" in code and "???" not in code
 
 
-def build_air_names(root, native, *, graphics=False, sampler_probe=False):
+def compile_pso_link_cost(native, mesa, dest):
+    here = Path(__file__).parent
+    out = dest / "pso-link-cost"
+    out.mkdir()
+    run(["xcrun", "--sdk", "iphoneos", "metal", "-target", "air64-apple-ios18.6",
+         "-std=ios-metal2.3", "-c", here / "ssbo-optional.metal", "-o", out / "ssbo-optional.air"])
+    lib = out / "ssbo-optional.metallib"
+    run(["xcrun", "--sdk", "iphoneos", "metallib", out / "ssbo-optional.air", "-o", lib])
+    exe, _ = compile_host_driver(native, mesa, dest, here / "pso-link-cost.cpp")
+    for operation in ("produce", "restore"):
+        run([exe, operation, lib, out], log=out / (operation + ".jsonl"))
+    records = [json.loads(line) for operation in ("produce", "restore")
+               for line in (out / (operation + ".jsonl")).read_text().splitlines()]
+    restored = [r for r in records if r["kind"] == "restore"]
+    assert restored == [{"kind": "restore", "cache_hits": 2, "ir3_identical": True,
+                         "vpc_identical": True, "compile_calls": 0, "process_addresses_persisted": False}]
+    report = {"host_model": output(["sysctl", "-n", "hw.model"]),
+              "cpu_count": output(["sysctl", "-n", "hw.ncpu"]),
+              "actual_driver": hashlib.sha256((here / "pso-link-cost.cpp").read_bytes()).hexdigest(),
+              "library_sha256": hashlib.sha256(lib.read_bytes()).hexdigest(), "records": records,
+              "device_execution": "not-run", "production_pipeline_cache_added": False}
+    (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+
+
+def build_air_names(root, native, *, graphics=False, sampler_probe=False, pso_link_cost=False):
     """Compile the upstream descriptor ABI against the same A830 Mesa backend."""
     commit = "80ef94b38ef25e6c671149c409f5d52013f47aad"
     header = "cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h"
@@ -394,9 +423,10 @@ def build_air_names(root, native, *, graphics=False, sampler_probe=False):
     mesa = checkout(root, "mesa")
     for patch in sorted((native / "patches").glob("000*.patch")):
         run(["patch", "-d", mesa, "-p1", "-i", patch])
-    if not sampler_probe:
+    if not (sampler_probe or pso_link_cost):
         build_ios(native, mesa, dest, air_only=True)
-    target = "macOS host sampler probe" if sampler_probe else "arm64e-apple-ios18.6"
+    target = ("macOS host PSO linkage cost" if pso_link_cost else
+              "macOS host sampler probe" if sampler_probe else "arm64e-apple-ios18.6")
     manifest = {"pins": PINS, "names": commit, "target": target,
                 "sources": {p: hashlib.sha256((native / p).read_bytes()).hexdigest()
                             for p in (header, source)}}
@@ -410,6 +440,10 @@ def build_air_names(root, native, *, graphics=False, sampler_probe=False):
             compile_sampler(native, mesa, dest)
             for name in ("sampler-word.ll", "sampler-word.hpp", "compile-sampler.cpp"):
                 shutil.copy2(Path(__file__).parent / name, dest / name)
+        elif pso_link_cost:
+            compile_pso_link_cost(native, mesa, dest)
+            for name in ("pso-link-cost.cpp", "ssbo-optional.metal"):
+                shutil.copy2(Path(__file__).parent / name, dest / name)
         else:
             compile_graphics(native, mesa, dest)
     (dest / "report.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -420,16 +454,16 @@ def build_air_names(root, native, *, graphics=False, sampler_probe=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "build", "air-names", "air-vfx", "sampler-probe"])
+    parser.add_argument("action", choices=["prepare", "build", "air-names", "air-vfx", "sampler-probe", "a830-pso-link-cost"])
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     root = args.root.resolve()
     native = prepare(root)
     if args.action == "build":
         build(root, native)
-    elif args.action in ("air-names", "air-vfx", "sampler-probe"):
+    elif args.action in ("air-names", "air-vfx", "sampler-probe", "a830-pso-link-cost"):
         build_air_names(root, native, graphics=args.action != "air-names",
-                        sampler_probe=args.action == "sampler-probe")
+                        sampler_probe=args.action == "sampler-probe", pso_link_cost=args.action == "a830-pso-link-cost")
 
 
 if __name__ == "__main__":
