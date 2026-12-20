@@ -383,10 +383,15 @@ def build():
     # Capture each expanded driver argument in precisely the invocation used by make.
     link = "$(LD) $(LDFLAGS_KERNEL) $(LDFLAGS_KERNEL_ONLY) -filelist link.filelist $(filter %.o,$+) -o $@ $(LD_KERNEL_LIBS) $(LD_KERNEL_ARCHIVES)"
     replace(XNU / "makedefs/MakeInc.kernel", "\t$(_v)" + link,
-            "\t@printf '%s\\n' " + link + " > kernel-link.argv\n\t$(_v)" + link)
+            "\t@pwd > kernel-link.cwd\n\t@printf '%s\\n' " + link + " > kernel-link.argv\n\t$(_v)" + link)
     run([sys.executable, ROOT / "smp-next/install.py", "--xnu", XNU,
          "--armcpu", DEPS / "ArmCpu/ArmCpu.cpp", "--out", BUILD / "smp-next"],
         log="smp-next.log")
+    run([sys.executable, ROOT / "smp-gpu-wi/install.py", "--xnu", XNU,
+         "--out", BUILD / "smp-gpu-wi"], log="smp-gpu-wi.log")
+    shutil.copy2(BUILD / "smp-gpu-wi/merge.json", OUT / "smp-gpu-wi-source.json")
+    shutil.copy2(BUILD / "smp-gpu-wi/gpu-wi-after-smp-ui.patch", OUT)
+    REPORT["smp_gpu_wi"] = json.loads((BUILD / "smp-gpu-wi/merge.json").read_text())
     shutil.copy2(XNU / "pexpert/pexpert/arm64/PLQ110_SMP.h", OUT)
     shutil.copy2(BUILD / "smp-next/source.json", OUT / "smp-next-source.json")
     shutil.copy2(BUILD / "smp-next/smp-ui-overlay.patch", OUT)
@@ -573,6 +578,11 @@ def build():
     if result.returncode:
         REPORT["status"] += "; make all post-link steps failed"
         raise subprocess.CalledProcessError(result.returncode, result.args)
+    if ARCH == "arm64e":
+        (OUT / "report.json").write_text(json.dumps(REPORT, indent=2) + "\n")
+        run([sys.executable, ROOT / "smp-next/export_relink.py", "--root", ROOT,
+             "--sdk", iphone_sdk, "--out", OUT / "smp-native-relink.tar.gz"], log="native-relink.log")
+        REPORT["native_relink"] = json.loads((OUT / "smp-native-relink.json").read_text())
 
 
 try:
