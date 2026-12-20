@@ -2,7 +2,7 @@ name: Ace 6 PLQ110 PID1 late syscall framebuffer receipts
 on:
   workflow_dispatch:
   push:
-    branches: [main/pid1-late-fb]
+    branches: [ace6/pid1-late-fb]
     paths: ['xnu/**', '.github/workflows/xnu.yml']
 permissions:
   contents: read
