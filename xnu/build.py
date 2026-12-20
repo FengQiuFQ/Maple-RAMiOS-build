@@ -537,7 +537,8 @@ def build():
     kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_CPU0")
     component_args = {}
     launch_only = sys.argv[1:] == ["launch-events"]
-    for component in (("bsd",) if launch_only else ("iokit", "osfmk", "pexpert")):
+    wake_only = sys.argv[1:] == ["gpu-wake"]
+    for component in (("osfmk",) if wake_only else (("bsd",) if launch_only else ("iokit", "osfmk", "pexpert"))):
         target = kernel_obj / component
         directory = target / CONFIG
         directory.mkdir(parents=True, exist_ok=True)
@@ -551,6 +552,14 @@ def build():
             "CURRENT_MACHINE_CONFIG=PLQ110_CPU0", "SOURCE=" + str(XNU / component) + "/",
             "TARGET=" + str(target) + "/", "OBJPATH=" + str(kernel_obj),
             "RELATIVE_SOURCE_PATH=" + component + "/"]
+
+    if wake_only:
+        run([sys.executable, ROOT / "gpu-wake/build-wi.py", "--xnu", XNU,
+             "--kernel", kernel_obj, "--out", OUT / "gpu-wake",
+             "--make-args", json.dumps(component_args["osfmk"])],
+            env=env, log="gpu-wake.log")
+        REPORT["status"] = "native work_interval and observer only; no kernel link"
+        return
 
     if launch_only:
         run(["make", "kern_exec.o", "vm_unix.o", *component_args["bsd"]],
