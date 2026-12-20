@@ -30,10 +30,3 @@ jobs:
           path: xnu/out/
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always() && hashFiles('xnu/build/plq110-link-kit.tar.gz') != ''
-        with:
-          name: plq110-smp-link-kit-${{ matrix.arch }}
-          path: xnu/build/plq110-link-kit.tar.gz
-          compression-level: 0
-          retention-days: 7
