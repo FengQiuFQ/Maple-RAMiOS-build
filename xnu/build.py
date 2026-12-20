@@ -306,8 +306,11 @@ def board_launch_exec(xnu, kernel, *, events=False):
             "\terror = ace6_mount_startup_volumes(p, scratch_addr, map_page_size);\n"
             "\tif (error) {\n\t\tpanic(\"startup volume mount: %d\", error);\n\t}\n")
     if events:
+        replace(variant, "static int\nload_init_program_at_path(",
+                "extern void ace6_boot_exec(int);\n\nstatic int\nload_init_program_at_path(")
         replace(variant, "\treturn execve(p, &init_exec_args, retval);",
                 "\terror = execve(p, &init_exec_args, retval);\n"
+                "\tace6_boot_exec(error);\n"
                 '\tprintf("ACE6 PID1: exec path=%s rc=%d\\n", path, error);\n'
                 "\treturn error;")
     board_bsd_object(kernel, source, variant, "ace6_mount_startup_volumes")
@@ -319,9 +322,13 @@ def board_launch_events(xnu, kernel):
     source = xnu / "bsd/vm/vm_unix.c"
     variant = BUILD / source.name
     shutil.copyfile(source, variant)
+    replace(variant, "int\nshared_region_map_and_slide_2_np(",
+            "extern void ace6_boot_cache(unsigned, unsigned, int);\n\n"
+            "int\nshared_region_map_and_slide_2_np(")
     end = "\tkr = _shared_region_map_and_slide(p, files_count, shared_files, mappings_count, mappings);\ndone:\n"
     replace(variant, end, end +
             "\tif (proc_isinitproc(p)) {\n"
+            "\t\tace6_boot_cache(files_count, mappings_count, (int)kr);\n"
             '\t\tprintf("ACE6 PID1: cache-map files=%u mappings=%u rc=%d\\n", '
             "files_count, mappings_count, (int)kr);\n\t}\n")
     board_bsd_object(kernel, source, variant, "proc_isinitproc")
