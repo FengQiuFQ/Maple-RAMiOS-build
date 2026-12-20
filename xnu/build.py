@@ -233,9 +233,9 @@ def audit(path):
             "kind": "MH_OBJECT", "architecture": ARCH, "deployment": deployment}
 
 
-def board_bsd_object(kernel, source, variant, callback, suffix=""):
+def board_bsd_object(kernel, source, variant, callback=None, suffix="", component="bsd"):
     """Replay the captured Apple compiler invocation for one board-specific object."""
-    rec = json.loads((kernel / "bsd/RELEASE" / (source.stem + ".o.json")).read_text().strip().rstrip(","))
+    rec = json.loads((kernel / component / CONFIG / (source.stem + ".o.json")).read_text().strip().rstrip(","))
     assert source.samefile(rec["file"])
     obj = OUT / (source.stem + ".plq110" + suffix + ".o")
     command = rec["arguments"]
@@ -243,11 +243,12 @@ def board_bsd_object(kernel, source, variant, callback, suffix=""):
     command[command.index("-o") + 1] = str(obj)
     command += ["-iquote", str(source.parent)]
     assert "ARM64_BOARD_CONFIG_PLQ110_SMP" in command
-    original = kernel / "bsd/RELEASE" / (source.stem + ".o")
+    original = kernel / component / CONFIG / (source.stem + ".o")
     REPORT.setdefault("board_originals", {})[original.name] = audit(original)
     run(command, cwd=rec["directory"], log=obj.with_suffix(".log").name)
     undefined = run(["xcrun", "nm", "-uj", obj]).stdout.splitlines()
-    assert undefined.count("_" + callback) == 1
+    if callback:
+        assert undefined.count("_" + callback) == 1
     REPORT["objects"][obj.name] = audit(obj)
 
 
@@ -322,6 +323,11 @@ def board_launch_events(xnu, kernel):
     replace(variant, "int\nshared_region_map_and_slide_2_np(",
             "extern void ace6_boot_cache(unsigned, unsigned, int);\n\n"
             "int\nshared_region_map_and_slide_2_np(")
+    replace(variant, "\tfiles_count = uap->files_count;\n\tmappings_count = uap->mappings_count;\n",
+            "\tfiles_count = uap->files_count;\n\tmappings_count = uap->mappings_count;\n"
+            "\tif (proc_isinitproc(p)) {\n"
+            '\t\tprintf("ACE6 PID1 cache-map enter files=%u mappings=%u\\n", files_count, mappings_count);\n'
+            "\t}\n")
     end = "\tkr = _shared_region_map_and_slide(p, files_count, shared_files, mappings_count, mappings);\ndone:\n"
     replace(variant, end, end +
             "\tif (proc_isinitproc(p)) {\n"
@@ -329,6 +335,56 @@ def board_launch_events(xnu, kernel):
             '\t\tprintf("ACE6 PID1: cache-map files=%u mappings=%u rc=%d\\n", '
             "files_count, mappings_count, (int)kr);\n\t}\n")
     board_bsd_object(kernel, source, variant, "ace6_boot_cache")
+
+
+def board_pid1_probe(xnu, kernel):
+    source = xnu / "bsd/kern/kern_sig.c"
+    variant = BUILD / "kern_sig.pid1.c"
+    shutil.copyfile(source, variant)
+    replace(variant, "\t\tbsdinit_task();\n",
+            "\t\tbsdinit_task();\n"
+            '\t\tprintf("ACE6 PID1 AST returned after exec\\n");\n')
+    board_bsd_object(kernel, source, variant, suffix=".pid1")
+
+    source = xnu / "bsd/dev/arm/systemcalls.c"
+    variant = BUILD / "systemcalls.pid1.c"
+    shutil.copyfile(source, variant)
+    replace(variant, "\tpid = proc_pid(proc);\n",
+            "\tpid = proc_pid(proc);\n"
+            "\tstatic unsigned ace6_pid1_calls;\n"
+            "\tunsigned ace6_pid1_sample = pid == 1 ?\n"
+            "\t    __atomic_add_fetch(&ace6_pid1_calls, 1u, __ATOMIC_RELAXED) : 0;\n"
+            "\tif (ace6_pid1_sample && ace6_pid1_sample <= 12) {\n"
+            '\t\tprintf("ACE6 PID1 syscall enter n=%u code=%u\\n", ace6_pid1_sample, code);\n'
+            "\t}\n")
+    replace(variant, "#if CONFIG_MACF\nskip_syscall:\n#endif /* CONFIG_MACF */\n\n\tunix_syscall_kprintf(",
+            "#if CONFIG_MACF\nskip_syscall:\n#endif /* CONFIG_MACF */\n\n"
+            "\tif (ace6_pid1_sample && ace6_pid1_sample <= 12) {\n"
+            '\t\tprintf("ACE6 PID1 syscall return n=%u code=%u error=%d\\n",\n'
+            "\t\t    ace6_pid1_sample, code, error);\n"
+            "\t}\n"
+            "\tunix_syscall_kprintf(")
+    board_bsd_object(kernel, source, variant, suffix=".pid1")
+
+    source = xnu / "osfmk/arm64/sleh.c"
+    variant = BUILD / "sleh.pid1.c"
+    shutil.copyfile(source, variant)
+    replace(variant, "#include <sys/errno.h>\n",
+            "#include <sys/errno.h>\n#include <sys/proc_internal.h>\n")
+    anchor = "\t/* Inherit the interrupt masks from previous context */\n\tif (SPSR_INTERRUPTS_ENABLED(get_saved_state_cpsr(state))) {\n\t\tml_set_interrupts_enabled(TRUE);\n\t}\n"
+    replace(variant, anchor, anchor + "\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\tif (is_user && proc_selfpid() == 1) {\n"
+            "\t\tstatic unsigned samples, fault_seen;\n"
+            "\t\tunsigned n = __atomic_fetch_add(&samples, 1u, __ATOMIC_RELAXED);\n"
+            "\t\tbool fault = class == ESR_EC_IABORT_EL0 || class == ESR_EC_DABORT_EL0;\n"
+            "\t\tunsigned first_fault = fault ? __atomic_exchange_n(&fault_seen, 1u, __ATOMIC_RELAXED) : 1u;\n"
+            "\t\tif (n < 8 || (fault && !first_fault)) {\n"
+            '\t\t\tprintf("ACE6 PID1 EL0 n=%u ec=%u pc=%llx esr=%llx far=%llx spsr=%x\\n",\n'
+            "\t\t\t    n, class, (unsigned long long)get_saved_state_pc(state),\n"
+            "\t\t\t    (unsigned long long)esr, (unsigned long long)far,\n"
+            "\t\t\t    get_saved_state_cpsr(state));\n"
+            "\t\t}\n\t}\n#endif\n")
+    board_bsd_object(kernel, source, variant, suffix=".pid1", component="osfmk")
 
 
 def build():
@@ -542,7 +598,7 @@ def build():
     kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
     component_args = {}
     entry_only = sys.argv[1:] == ["board-entry"]
-    for component in (("bsd",) if entry_only else ("iokit", "osfmk", "pexpert")):
+    for component in (("bsd", "osfmk") if entry_only else ("iokit", "osfmk", "pexpert")):
         target = kernel_obj / component
         directory = target / CONFIG
         directory.mkdir(parents=True, exist_ok=True)
@@ -563,9 +619,13 @@ def build():
                 "\t\tif ((error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {\n",
                 "\t\tif ((create_params.wicp_create_flags & WORK_INTERVAL_TYPE_MASK) != WORK_INTERVAL_TYPE_CA_CLIENT &&\n"
                 "\t\t    (error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {\n")
-        run(["make", "bsd_init.o", "kern_exec.o", "vm_unix.o", "sys_work_interval.o", *component_args["bsd"]],
+        run(["make", "bsd_init.o", "kern_exec.o", "vm_unix.o", "kern_sig.o", "systemcalls.o",
+             "sys_work_interval.o", *component_args["bsd"]],
             cwd=kernel_obj / "bsd" / CONFIG, env=env, log="board-entry.log")
         board_bsd_objects(XNU, kernel_obj)
+        run(["make", "sleh.o", *component_args["osfmk"]],
+            cwd=kernel_obj / "osfmk" / CONFIG, env=env, log="sleh-original.log")
+        board_pid1_probe(XNU, kernel_obj)
         wi_object = kernel_obj / "bsd" / CONFIG / "sys_work_interval.o"
         shutil.copy2(wi_object, OUT / "sys_work_interval.ca_client.o")
         REPORT["objects"]["sys_work_interval.ca_client.o"] = audit(OUT / "sys_work_interval.ca_client.o")
