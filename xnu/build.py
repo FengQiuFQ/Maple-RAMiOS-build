@@ -387,6 +387,48 @@ def board_pid1_probe(xnu, kernel):
             "\t\t\t    (unsigned long long)esr, (unsigned long long)far,\n"
             "\t\t\t    get_saved_state_cpsr(state));\n"
             "\t\t}\n\t}\n#endif\n")
+    replace(variant,
+            "\tinspect_abort(ESR_ISS(esr), &fault_code, &fault_type);\n"
+            "\thandler(state, esr, fault_addr, fault_code, fault_type, expected_fault_handler);\n",
+            "\tinspect_abort(ESR_ISS(esr), &fault_code, &fault_type);\n"
+            "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\tstatic unsigned ace6_first_iabort;\n"
+            "\tbool ace6_trace = ESR_EC(esr) == ESR_EC_IABORT_EL0 &&\n"
+            "\t    proc_selfpid() == 1 &&\n"
+            "\t    __atomic_fetch_add(&ace6_first_iabort, 1u, __ATOMIC_RELAXED) == 0;\n"
+            "\tif (ace6_trace) printf(\"ACE6 PID1 IABORT dispatch fsc=%u prot=%u\\n\",\n"
+            "\t    fault_code, fault_type);\n"
+            "#endif\n"
+            "\thandler(state, esr, fault_addr, fault_code, fault_type, expected_fault_handler);\n"
+            "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\tif (ace6_trace) printf(\"ACE6 PID1 IABORT handler returned\\n\");\n"
+            "#endif\n")
+    replace(variant, "\tthread_t                   thread   = current_thread();\n\n"
+            "\t(void)expected_fault_handler;\n",
+            "\tthread_t                   thread   = current_thread();\n\n"
+            "\t(void)expected_fault_handler;\n"
+            "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\tstatic unsigned ace6_first_user_iabort;\n"
+            "\tbool ace6_trace = ESR_EC(esr) == ESR_EC_IABORT_EL0 &&\n"
+            "\t    proc_selfpid() == 1 &&\n"
+            "\t    __atomic_fetch_add(&ace6_first_user_iabort, 1u, __ATOMIC_RELAXED) == 0;\n"
+            "\tif (ace6_trace) printf(\"ACE6 PID1 IABORT user fsc=%u prot=%u\\n\",\n"
+            "\t    fault_code, fault_type);\n"
+            "#endif\n")
+    replace(variant,
+            "\t\t\t\tresult = vm_fault(map, vm_fault_addr, fault_type,\n"
+            "\t\t\t\t    /* change_wiring */ FALSE, VM_KERN_MEMORY_NONE, THREAD_ABORTSAFE,\n"
+            "\t\t\t\t    /* caller_pmap */ NULL, /* caller_pmap_addr */ 0);\n",
+            "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\t\t\t\tif (ace6_trace) printf(\"ACE6 PID1 IABORT vm_fault enter addr=%llx\\n\",\n"
+            "\t\t\t\t    (unsigned long long)vm_fault_addr);\n"
+            "#endif\n"
+            "\t\t\t\tresult = vm_fault(map, vm_fault_addr, fault_type,\n"
+            "\t\t\t\t    /* change_wiring */ FALSE, VM_KERN_MEMORY_NONE, THREAD_ABORTSAFE,\n"
+            "\t\t\t\t    /* caller_pmap */ NULL, /* caller_pmap_addr */ 0);\n"
+            "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
+            "\t\t\t\tif (ace6_trace) printf(\"ACE6 PID1 IABORT vm_fault return=%d\\n\", result);\n"
+            "#endif\n")
     board_bsd_object(kernel, source, variant, suffix=".pid1", component="osfmk")
 
 
