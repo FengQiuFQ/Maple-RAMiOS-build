@@ -1,0 +1,14 @@
+{
+  "upstream_repo": "iidamie/hackios-xnu-kernel",
+  "upstream_commit": "5f0a777bac2a607c0ecc219eae012e3c0ffa1f8f",
+  "source_files": {
+    "dev/annibale/annibale_rpmh.c": "1bd469c08c097912e8503611e27838a1ce117536edf824ef4ae60305459657ac",
+    "sys/annibale_rpmh.h": "b3556c85387619cd0ea22c6c8645a779c0c8587a04e624c3505fb5d91d853472"
+  },
+  "usb_header_sha256": "1b21e2a025ead826c94d0e51f2f9a5960097b4f13db6864a7bc27130d9e5a5d6",
+  "baseline_object": "work/ace6/xnu/smp-a830-50588649422/a830/annibale_rpmh.o",
+  "baseline_object_sha256": "3101b941780d5b16deb4be023b99baaac72fd6e597d75c4a3c90fbb92d5a783d",
+  "native_run": "50578671519",
+  "native_archive_sha256": "335ae5b6e5a640b778db82e900b8d1fa3eff3c61047c9f87949cfec615f202a1",
+  "smp_header_sha256": "8425045539f58ba0fec8619dda1865770b3cbb8eba57db966a24316f563736f1"
+}

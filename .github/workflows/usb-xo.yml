@@ -1,0 +1,30 @@
+name: Ace 6 USB RPMh client
+on:
+  push:
+    branches: [main/ace6-usb-xo-client]
+    paths: ['xnu/usb-xo/**', '.github/workflows/usb-xo.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  object:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch pinned public SMP SDK and compile the RPMh unit
+        run: |
+          gh run download 50578671519 --repo FengQiuFQ/Maple-RAMiOS-build --name ace6-xnu-11417-smp-arm64e --dir native-input
+          python3 xnu/usb-xo/build.py --archive native-input/smp-native-relink.tar.gz --out xnu/usb-xo/out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ace6-usb-rpmh-client-arm64e
+          path: xnu/usb-xo/out/
+          if-no-files-found: error
+          retention-days: 7
