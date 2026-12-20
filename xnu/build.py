@@ -285,8 +285,8 @@ def build():
             "#  FILESYS_RELEASE= [ FILESYS_BASE config_union_mounts ]")
     if sys.argv[1:] == ["tc-second-static"]:
         replace(machine_config,
-                "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root reslide_shared_cache ]",
-                "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root reslide_shared_cache second_static_trust_cache ]")
+                "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root ]",
+                "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root second_static_trust_cache ]")
     with machine_config.open("a") as output:
         output.write("\noptions CONFIG_UBSAN_MINIMAL # <config_ubsan_minimal>\n")
     shutil.copy2(machine_config, OUT)
