@@ -20,7 +20,7 @@ index 96167cc..062c80a 100644
  
  extern void InvalidatePoU_Icache(void);
  extern void InvalidatePoU_IcacheRegion(vm_offset_t va, size_t length);
-+#if defined(PLQ110_SMP)
++#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)
 +extern int32_t arm64_icache_pipt_state;
 +extern void arm64_icache_check_cpu_ctr(void);
 +#endif
