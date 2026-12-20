@@ -1,8 +1,8 @@
-name: Gen8 AIR single-view graphics and optional buffers
+name: Gen8 AIR inline sampler words and single-view graphics
 on:
   workflow_dispatch:
   push:
-    branches: [gen8-air-vfx]
+    branches: [gen8-air-sampler]
     paths: ['gen8/**', '.github/workflows/air-vfx.yml']
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: a830-air-vfx
+          name: a830-air-sampler
           path: |
             ${{ runner.temp }}/a830/out/
             gen8-build.txt

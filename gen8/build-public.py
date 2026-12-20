@@ -357,6 +357,15 @@ def build_air_names(root, native, *, graphics=False):
                                       commit + "^", commit, "--", header, source])
     subprocess.run(["git", "-C", native, "apply", "-"], input=change, check=True)
     port = apply_graphics_air(native) if graphics else None
+    sampler = None
+    if graphics:
+        from sampler_word import adapt
+        sampler_out = root / "sampler-word"
+        sampler = adapt(native, sampler_out)
+        for name in sampler["postimages_lf_sha256"]:
+            shutil.copy2(sampler_out / "source" / name, native / name)
+        port["sources"].update(sampler["postimages_lf_sha256"])
+        port["compiler"] = sampler["compiler_revision"]
     dest = root / "out"
     dest.mkdir()
     mesa = checkout(root, "mesa")
@@ -368,6 +377,10 @@ def build_air_names(root, native, *, graphics=False):
                             for p in (header, source)}}
     if graphics:
         manifest["graphics"] = port
+        manifest["sampler"] = sampler
+        for name in ("sampler-word.patch", "adaptation.json"):
+            shutil.copy2(sampler_out / name, dest / name)
+        shutil.copy2(Path(__file__).parent / "sampler_word.py", dest / "sampler_word.py")
         compile_graphics(native, mesa, dest)
     (dest / "report.json").write_text(json.dumps(manifest, indent=2) + "\n")
     files = {str(p.relative_to(dest)): hashlib.sha256(p.read_bytes()).hexdigest()
