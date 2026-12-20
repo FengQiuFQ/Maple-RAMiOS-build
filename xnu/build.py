@@ -233,11 +233,11 @@ def audit(path):
             "kind": "MH_OBJECT", "architecture": ARCH, "deployment": deployment}
 
 
-def board_bsd_object(kernel, source, variant, callback):
+def board_bsd_object(kernel, source, variant, callback, suffix=""):
     """Replay the captured Apple compiler invocation for one board-specific object."""
     rec = json.loads((kernel / "bsd/RELEASE" / (source.stem + ".o.json")).read_text().strip().rstrip(","))
     assert source.samefile(rec["file"])
-    obj = OUT / (source.stem + ".plq110.o")
+    obj = OUT / (source.stem + ".plq110" + suffix + ".o")
     command = rec["arguments"]
     command[command.index(rec["file"])] = str(variant)
     command[command.index("-o") + 1] = str(obj)
@@ -259,6 +259,31 @@ def board_bsd_objects(xnu, kernel):
     replace(variant, decl, decl + "\nextern void plq110_bsd_start(void);")
     replace(variant, "\tbsd_bufferinit();\n", "\tbsd_bufferinit();\n\tplq110_bsd_start();\n")
     board_bsd_object(kernel, source, variant, "plq110_bsd_start")
+
+    trust = BUILD / "bsd_init.trust.c"
+    shutil.copyfile(variant, trust)
+    replace(trust, "extern void plq110_bsd_start(void);",
+            "extern void plq110_bsd_start(void);\n"
+            "extern int ace6_verified_boot_root(vnode_t, dev_t);")
+    replace(trust, "\tvnode_t init_rootvnode = NULLVP;\n",
+            "\tvnode_t init_rootvnode = NULLVP;\n\tdev_t ace6_selected = NODEV;\n")
+    replace(trust, "\t\tbsd_init_kprintf(\"calling setconf\\n\");\n\t\tsetconf();\n",
+            "\t\tbsd_init_kprintf(\"calling setconf\\n\");\n\t\tsetconf();\n"
+            "\t\tace6_selected = rootdev;\n")
+    replace(trust,
+            "\t\t\tint autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());\n"
+            "\t\t\tif (autherr) {\n"
+            "\t\t\t\tpanic(\"rootvp not authenticated after mounting\");\n"
+            "\t\t\t}\n",
+            "\t\t\tint autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());\n"
+            "\t\t\tint binding = ace6_verified_boot_root(rootvnode, ace6_selected);\n"
+            "\t\t\tprintf(\"ACE6 root selected=%x mounted=%x APFS auth=%d VerifiedRoot=%d\\n\",\n"
+            "\t\t\t    (unsigned)ace6_selected, (unsigned)rootdev, autherr, binding);\n"
+            "\t\t\tif (binding || (autherr && autherr != EAUTH && autherr != EACCES &&\n"
+            "\t\t\t    autherr != EPERM && autherr != ENOTSUP && autherr != ENOENT)) {\n"
+            "\t\t\t\tpanic(\"ACE6 root rejected: binding=%d APFS=%d\", binding, autherr);\n"
+            "\t\t\t}\n")
+    board_bsd_object(kernel, source, trust, "ace6_verified_boot_root", suffix=".trust")
 
     board_launch_events(xnu, kernel)
 
@@ -533,9 +558,17 @@ def build():
             "RELATIVE_SOURCE_PATH=" + component + "/"]
 
     if entry_only:
-        run(["make", "bsd_init.o", "kern_exec.o", "vm_unix.o", *component_args["bsd"]],
+        wi = XNU / "bsd/kern/sys_work_interval.c"
+        replace(wi,
+                "\t\tif ((error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {\n",
+                "\t\tif ((create_params.wicp_create_flags & WORK_INTERVAL_TYPE_MASK) != WORK_INTERVAL_TYPE_CA_CLIENT &&\n"
+                "\t\t    (error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {\n")
+        run(["make", "bsd_init.o", "kern_exec.o", "vm_unix.o", "sys_work_interval.o", *component_args["bsd"]],
             cwd=kernel_obj / "bsd" / CONFIG, env=env, log="board-entry.log")
         board_bsd_objects(XNU, kernel_obj)
+        wi_object = kernel_obj / "bsd" / CONFIG / "sys_work_interval.o"
+        shutil.copy2(wi_object, OUT / "sys_work_interval.ca_client.o")
+        REPORT["objects"]["sys_work_interval.ca_client.o"] = audit(OUT / "sys_work_interval.ca_client.o")
         REPORT["status"] = "SMP storage and launch objects only; no kernel link"
         return
 
