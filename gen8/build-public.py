@@ -346,7 +346,30 @@ def compile_graphics(native, mesa, dest):
         assert "end" in code and "???" not in code
 
 
-def build_air_names(root, native, *, graphics=False):
+def compile_sampler(native, mesa, dest):
+    here = Path(__file__).parent
+    out = dest / "sampler"
+    out.mkdir()
+    run(["xcrun", "clang", "-target", "arm64-apple-macos15.0", "-x", "ir",
+         "-c", "-emit-llvm", "-Wno-override-module", here / "sampler-word.ll",
+         "-o", out / "sampler-word.bc"])
+    build = dest.parent / "mesa-host"
+    run(["meson", "setup", build, mesa, *MESA_OPTIONS])
+    disasm = build / "src/freedreno/isa/ir3-disasm"
+    run(["ninja", "-j3", "-C", build, *ARCHIVES, "src/freedreno/isa/ir3-disasm"])
+    exe = dest.parent / "compile-sampler"
+    run(["clang++", *air_flags(native, mesa, build), here / "compile-sampler.cpp",
+         *(native / "cpp/air-to-nir/src" / file for file in AIR_SOURCES),
+         *(build / archive for archive in ARCHIVES), "-lpthread", "-lm", "-lz",
+         *shlex.split(output(["pkg-config", "--libs", "libzstd"])), "-o", exe])
+    run([exe, out], log=out / "compile.log")
+    for name in ("sampler_raw", "sampler_listed", "sampler_mixed"):
+        code = output([disasm, "-c", "44050000", out / (name + ".ir3.bin")])
+        (out / (name + ".ir3.txt")).write_text(code + "\n")
+        assert "end" in code and "???" not in code
+
+
+def build_air_names(root, native, *, graphics=False, sampler_probe=False):
     """Compile the upstream descriptor ABI against the same A830 Mesa backend."""
     commit = "80ef94b38ef25e6c671149c409f5d52013f47aad"
     header = "cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h"
@@ -371,8 +394,10 @@ def build_air_names(root, native, *, graphics=False):
     mesa = checkout(root, "mesa")
     for patch in sorted((native / "patches").glob("000*.patch")):
         run(["patch", "-d", mesa, "-p1", "-i", patch])
-    build_ios(native, mesa, dest, air_only=True)
-    manifest = {"pins": PINS, "names": commit, "target": "arm64e-apple-ios18.6",
+    if not sampler_probe:
+        build_ios(native, mesa, dest, air_only=True)
+    target = "macOS host sampler probe" if sampler_probe else "arm64e-apple-ios18.6"
+    manifest = {"pins": PINS, "names": commit, "target": target,
                 "sources": {p: hashlib.sha256((native / p).read_bytes()).hexdigest()
                             for p in (header, source)}}
     if graphics:
@@ -381,7 +406,12 @@ def build_air_names(root, native, *, graphics=False):
         for name in ("sampler-word.patch", "adaptation.json"):
             shutil.copy2(sampler_out / name, dest / name)
         shutil.copy2(Path(__file__).parent / "sampler_word.py", dest / "sampler_word.py")
-        compile_graphics(native, mesa, dest)
+        if sampler_probe:
+            compile_sampler(native, mesa, dest)
+            for name in ("sampler-word.ll", "sampler-word.hpp", "compile-sampler.cpp"):
+                shutil.copy2(Path(__file__).parent / name, dest / name)
+        else:
+            compile_graphics(native, mesa, dest)
     (dest / "report.json").write_text(json.dumps(manifest, indent=2) + "\n")
     files = {str(p.relative_to(dest)): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in sorted(dest.rglob("*")) if p.is_file()}
@@ -390,15 +420,16 @@ def build_air_names(root, native, *, graphics=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "build", "air-names", "air-vfx"])
+    parser.add_argument("action", choices=["prepare", "build", "air-names", "air-vfx", "sampler-probe"])
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     root = args.root.resolve()
     native = prepare(root)
     if args.action == "build":
         build(root, native)
-    elif args.action in ("air-names", "air-vfx"):
-        build_air_names(root, native, graphics=args.action == "air-vfx")
+    elif args.action in ("air-names", "air-vfx", "sampler-probe"):
+        build_air_names(root, native, graphics=args.action != "air-names",
+                        sampler_probe=args.action == "sampler-probe")
 
 
 if __name__ == "__main__":
