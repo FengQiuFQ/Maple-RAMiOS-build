@@ -1,8 +1,8 @@
-name: Ace 6 XNU CPU0 complete build
+name: Ace 6 XNU SMP 6+2 integration
 on:
   workflow_dispatch:
   push:
-    branches: [ace6-xnu]
+    branches: [ace6-smp-ui-next]
     paths: ['xnu/**', '.github/workflows/xnu.yml']
 permissions:
   contents: read
@@ -21,19 +21,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Build arm64e CPU0 input for local fileset assembly
+      - name: Build independent arm64e SMP kernel and UI scheduler
         run: python3 xnu/build.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ace6-xnu-11417-cpu0-${{ matrix.arch }}
+          name: ace6-xnu-11417-smp-${{ matrix.arch }}
           path: xnu/out/
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always() && hashFiles('xnu/build/plq110-link-kit.tar.gz') != ''
         with:
-          name: plq110-link-kit-${{ matrix.arch }}
+          name: plq110-smp-link-kit-${{ matrix.arch }}
           path: xnu/build/plq110-link-kit.tar.gz
           compression-level: 0
           retention-days: 7

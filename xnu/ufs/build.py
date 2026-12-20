@@ -102,8 +102,8 @@ def recipe(path):
     arguments = row["arguments"]
     if not any(arg.startswith("--target=arm64e-apple-ios18.") for arg in arguments):
         raise ValueError(f"Expected arm64e iOS 18 XNU recipe: {path}")
-    if "ARM64_BOARD_CONFIG_PLQ110_CPU0" not in arguments or "/iokit/" not in row["file"].replace("\\", "/"):
-        raise ValueError(f"Expected the real PLQ110_CPU0 IOKit recipe: {path}")
+    if "ARM64_BOARD_CONFIG_PLQ110_SMP" not in arguments or "/iokit/" not in row["file"].replace("\\", "/"):
+        raise ValueError(f"Expected the real PLQ110_SMP IOKit recipe: {path}")
     command, index = [], 0
     while index < len(arguments):
         arg = arguments[index]
@@ -299,7 +299,7 @@ def main():
     prep.add_argument("--source", type=Path, default=WORK / "prepared")
     build = commands.add_parser("objects", help="compile with the generated XNU SDK and its real IOKit recipe")
     build.add_argument("--source", type=Path, default=WORK / "prepared")
-    build.add_argument("--cxx-recipe", type=Path, required=True, help="IOPlatformExpert.cpo.json from XNU 11417 PLQ110_CPU0")
+    build.add_argument("--cxx-recipe", type=Path, required=True, help="IOPlatformExpert.cpo.json from XNU 11417 PLQ110_SMP")
     build.add_argument("--out", type=Path, default=WORK / "out")
     build.add_argument("--kernel", type=Path, help="compare imports with this unstripped CPU0 kernel")
     args = parser.parse_args()

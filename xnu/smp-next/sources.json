@@ -1,0 +1,86 @@
+[
+  {
+    "repository": "apple-oss-distributions/xnu",
+    "revision": "43a90889846e00bfb5cf1d255cdc0a701a1e05a4",
+    "path": "osfmk/kern/sched_clutch.c",
+    "bytes": 215517,
+    "sha256": "93b1703af089dc41d5cb9da4ffc135133ebd0369463a53fbad788003acf75abd"
+  },
+  {
+    "repository": "apple-oss-distributions/xnu",
+    "revision": "43a90889846e00bfb5cf1d255cdc0a701a1e05a4",
+    "path": "osfmk/kern/thread_group.c",
+    "bytes": 43121,
+    "sha256": "f474d20413a2a372c9c17cb86dd24f101829596e75ab0541858059bdc6a0c53c"
+  },
+  {
+    "repository": "apple-oss-distributions/xnu",
+    "revision": "43a90889846e00bfb5cf1d255cdc0a701a1e05a4",
+    "path": "osfmk/kern/thread_group.h",
+    "bytes": 6938,
+    "sha256": "1f116d211e0df5b15a43255166ab39fcda873b6876f1209519191289b0f16c14"
+  },
+  {
+    "repository": "apple-oss-distributions/xnu",
+    "revision": "43a90889846e00bfb5cf1d255cdc0a701a1e05a4",
+    "path": "osfmk/kern/work_interval.c",
+    "bytes": 50277,
+    "sha256": "25f66b323e82170d3d599c763c4688ecee3868b3e5440f8c7511b40d5c6c4a03"
+  },
+  {
+    "repository": "apple-oss-distributions/xnu",
+    "revision": "43a90889846e00bfb5cf1d255cdc0a701a1e05a4",
+    "path": "osfmk/kern/machine.c",
+    "bytes": 53033,
+    "sha256": "3e2a873f3503972641f62b6d6235483cc8eb9af4bfb09f807cb8db3b18575c56"
+  },
+  {
+    "repository": "apple-oss-distributions/xnu",
+    "revision": "43a90889846e00bfb5cf1d255cdc0a701a1e05a4",
+    "path": "iokit/Kernel/IOCPU.cpp",
+    "bytes": 20188,
+    "sha256": "eefe6a7cae3b7fa04f320fd6cb2ed8fa5c45031e07eb85c59b3f398fca612e54"
+  },
+  {
+    "repository": "UniXNU/UniXNU",
+    "revision": "94f59b4014c1a7a3fa104538bf53bc9bb0fcb03d",
+    "path": "patches/xnu-12377/arm64-ui-critical-tg-ageout.patch",
+    "bytes": 19193,
+    "sha256": "5bf59c31c9af15fca3cd4b47c186d584757d2d2124dcdaa7faf68d718af70707"
+  },
+  {
+    "repository": "apple-oss-distributions/xnu",
+    "revision": "43a90889846e00bfb5cf1d255cdc0a701a1e05a4",
+    "path": "osfmk/arm/caches.c",
+    "bytes": 11128,
+    "sha256": "1f60ebd42161f2e4d064100f008e84a7f2133272601602cd5c67fe1be2c2a41f"
+  },
+  {
+    "repository": "apple-oss-distributions/xnu",
+    "revision": "43a90889846e00bfb5cf1d255cdc0a701a1e05a4",
+    "path": "osfmk/arm/caches_internal.h",
+    "bytes": 3665,
+    "sha256": "b74c450c23c6e4730eb7b0a1df886f6e3d4b9f1d51294d69be66f4495eee9d1c"
+  },
+  {
+    "repository": "apple-oss-distributions/xnu",
+    "revision": "43a90889846e00bfb5cf1d255cdc0a701a1e05a4",
+    "path": "osfmk/arm64/caches_asm.s",
+    "bytes": 12369,
+    "sha256": "dd2556e81a42c788850fc199b1d1e3d7e4501f4221cfe923ea7ec4848b1a43fd"
+  },
+  {
+    "repository": "UniXNU/UniXNU",
+    "revision": "94f59b4014c1a7a3fa104538bf53bc9bb0fcb03d",
+    "path": "patches/xnu-12377/arm64-hotpath-cache-idle.patch",
+    "bytes": 6898,
+    "sha256": "6819c12607193b227711a8bb2af2124332bf6034037f3fe2f845749fb203b145"
+  },
+  {
+    "repository": "UniXNU/UniXNU",
+    "revision": "94f59b4014c1a7a3fa104538bf53bc9bb0fcb03d",
+    "path": "patches/xnu-12377/arm64-pmap-remove-batch.patch",
+    "bytes": 650,
+    "sha256": "fd98d57e9e62b8a44162fb4ccb48d7ad8d2b75167119044ffa6636b121815d6a"
+  }
+]

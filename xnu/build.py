@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the CPU0 XNU target from pinned public sources on macOS."""
+"""Build the isolated PLQ110 SMP XNU target from pinned public sources on macOS."""
 import hashlib
 import json
 import os
@@ -90,7 +90,7 @@ source_corecrypto14_bootstrap(void)
     text = kext.read_text()
     guard = "#if defined(XNU_SOURCE_CORECRYPTO14)"
     assert text.count(guard) == 2
-    kext.write_text(text.replace(guard, "#if defined(ARM64_BOARD_CONFIG_PLQ110_CPU0)"))
+    kext.write_text(text.replace(guard, "#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)"))
     # D74AP's void initializer ends in an unlock, not a kern_return_t.
     # Preserve the MAC framework's actual registration result and require the
     # original interface, static policy and handle before reporting success.
@@ -380,13 +380,13 @@ def build():
         REPORT[name] = os.environ.get(name)
 
     # Select a CPU0 compilation profile without importing another board's machine configuration.
-    shutil.copy2(ROOT / "PLQ110_CPU0.h", XNU / "pexpert" / "pexpert" / "arm64")
-    shutil.copy2(ROOT / "PLQ110_CPU0.h", OUT)
+    shutil.copy2(ROOT / "smp-next/PLQ110_SMP.h", XNU / "pexpert" / "pexpert" / "arm64")
+    shutil.copy2(ROOT / "smp-next/PLQ110_SMP.h", OUT)
     replace(XNU / "pexpert/pexpert/arm64/board_config.h", "#ifdef ARM64_BOARD_CONFIG_VMAPPLE",
-            '#ifdef ARM64_BOARD_CONFIG_PLQ110_CPU0\n#include <pexpert/arm64/PLQ110_CPU0.h>\n#endif\n\n#ifdef ARM64_BOARD_CONFIG_VMAPPLE')
+            '#ifdef ARM64_BOARD_CONFIG_PLQ110_SMP\n#include <pexpert/arm64/PLQ110_SMP.h>\n#endif\n\n#ifdef ARM64_BOARD_CONFIG_VMAPPLE')
     replace(XNU / "osfmk/arm64/proc_reg.h", "#elif defined (VMAPPLE)\n",
-            "#elif defined (PLQ110_CPU0)\n#define MMU_I_CLINE 6\n#define MMU_CLINE 6\n\n#elif defined (VMAPPLE)\n")
-    machine_config = XNU / "config/MASTER.arm64.plq110_cpu0"
+            "#elif defined (PLQ110_SMP)\n#define MMU_I_CLINE 6\n#define MMU_CLINE 6\n\n#elif defined (VMAPPLE)\n")
+    machine_config = XNU / "config/MASTER.arm64.plq110_smp"
     machine_config.write_text("# ARM_EXTRAS_BASE = [ nos_arm_asm nos_arm_pmap ]\n" + (XNU / "config/MASTER.arm64").read_text())
     replace(machine_config,
             "#if SOC_IS_VIRTUALIZED\n#  CPU_COUNTERS_BASE = [ ]\n#else /*!SOC_IS_VIRTUALIZED*/\n"
@@ -503,6 +503,14 @@ def build():
     link = "$(LD) $(LDFLAGS_KERNEL) $(LDFLAGS_KERNEL_ONLY) -filelist link.filelist $(filter %.o,$+) -o $@ $(LD_KERNEL_LIBS) $(LD_KERNEL_ARCHIVES)"
     replace(XNU / "makedefs/MakeInc.kernel", "\t$(_v)" + link,
             "\t@printf '%s\\n' " + link + " > kernel-link.argv\n\t$(_v)" + link)
+    run([sys.executable, ROOT / "smp-next/install.py", "--xnu", XNU,
+         "--armcpu", DEPS / "ArmCpu/ArmCpu.cpp", "--out", BUILD / "smp-next"],
+        log="smp-next.log")
+    shutil.copy2(XNU / "pexpert/pexpert/arm64/PLQ110_SMP.h", OUT)
+    shutil.copy2(BUILD / "smp-next/source.json", OUT / "smp-next-source.json")
+    shutil.copy2(BUILD / "smp-next/smp-ui-overlay.patch", OUT)
+    REPORT["target"] = "PLQ110 / SM8750 / SMP next 6+2 / D74AP iOS 18.6.2 22G100"
+    REPORT["smp_next"] = json.loads((BUILD / "smp-next/source.json").read_text())
     run(["git", "diff", "--", "pexpert", "osfmk/arm64/proc_reg.h", "osfmk/arm64/start.s",
          "bsd/sys/make_symbol_aliasing.sh", "EXTERNAL_HEADERS/CoreEntitlements",
          "bsd/net/necp_client.c", "bsd/kern/kern_exec.c", "osfmk", "config/MASTER",
@@ -512,8 +520,8 @@ def build():
     iphone_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).stdout.strip()
     env = os.environ | {"XNU_AVAILABILITY_PL": str(SDK / "usr/local/libexec/availability.pl")}
     common = ["SDKROOT=iphoneos", "SDKVERSION=18.0", "ARCH_CONFIGS=ARM64",
-              "MACHINE_CONFIGS=PLQ110_CPU0", "SUPPORTED_ARM64_MACHINE_CONFIGS=PLQ110_CPU0",
-              "MACHINE_FLAGS_ARM64_PLQ110_CPU0=-DARM64_BOARD_CONFIG_PLQ110_CPU0 -march=armv8.3-a",
+              "MACHINE_CONFIGS=PLQ110_SMP", "SUPPORTED_ARM64_MACHINE_CONFIGS=PLQ110_SMP",
+              "MACHINE_FLAGS_ARM64_PLQ110_SMP=-DARM64_BOARD_CONFIG_PLQ110_SMP -march=armv8.3-a",
               "KERNEL_CONFIGS=" + CONFIG, "ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=" + ARCH,
               "RC_ProjectSourceVersion=11417.140.69", "RC_DARWIN_KERNEL_VERSION=24.6.0",
               "CFLAGS_EXTRA=-DIMAGE4_STRIP_AVAILABILITY=1",
@@ -547,7 +555,7 @@ def build():
     assert firehose.is_file(), firehose
     shutil.copy2(firehose, OUT)
 
-    kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_CPU0")
+    kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
     component_args = {}
     for component in ("iokit", "osfmk", "pexpert"):
         target = kernel_obj / component
@@ -555,12 +563,12 @@ def build():
         directory.mkdir(parents=True, exist_ok=True)
         conf_env = env | {"SRCROOT": str(XNU), "OBJROOT": str(OBJ),
                           "SOURCE": str(XNU / component / "conf") + "/"}
-        run([XNU / "SETUP/config/doconf", "-c", "-cpu", "arm64", "-soc", "plq110_cpu0",
+        run([XNU / "SETUP/config/doconf", "-c", "-cpu", "arm64", "-soc", "plq110_smp",
              "-platform", "iPhoneOS", "-d", directory, "-s", XNU / component / "conf",
              "-m", XNU / "config", CONFIG], cwd=XNU, env=conf_env, log=component + "-config.log")
         component_args[component] = [*common, "SRCROOT=" + str(XNU),
             "CURRENT_KERNEL_CONFIG=" + CONFIG, "CURRENT_ARCH_CONFIG=ARM64",
-            "CURRENT_MACHINE_CONFIG=PLQ110_CPU0", "SOURCE=" + str(XNU / component) + "/",
+            "CURRENT_MACHINE_CONFIG=PLQ110_SMP", "SOURCE=" + str(XNU / component) + "/",
             "TARGET=" + str(target) + "/", "OBJPATH=" + str(kernel_obj),
             "RELATIVE_SOURCE_PATH=" + component + "/"]
 
@@ -642,7 +650,7 @@ def build():
     result = run(["make", "-k", "all", *common, link_archives],
                  cwd=XNU, env=env, log="full-kernel.log", required=False)
     REPORT["make_returncode"] = result.returncode
-    pattern = f"mach.{CONFIG.lower()}.plq110_cpu0*"
+    pattern = f"mach.{CONFIG.lower()}.plq110_smp*"
     kernels = sorted(path for path in kernel_obj.glob(pattern) if path.is_file())
     REPORT["kernel_candidates"] = []
     for path in kernels:
@@ -687,7 +695,7 @@ def build():
     if ARCH == "arm64e":
         export_link_kit(XNU, kernel_obj, SDK)
         board_bsd_objects(XNU, kernel_obj)
-        build_ufs(kernel_obj, OUT / "mach.release.plq110_cpu0.unstripped.noctf")
+        build_ufs(kernel_obj, OUT / "mach.release.plq110_smp.unstripped.noctf")
 
 
 try:
