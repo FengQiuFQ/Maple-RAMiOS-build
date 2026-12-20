@@ -369,8 +369,8 @@ def board_pid1_probe(xnu, kernel):
     source = xnu / "osfmk/arm64/sleh.c"
     variant = BUILD / "sleh.pid1.c"
     shutil.copyfile(source, variant)
-    replace(variant, "#include <sys/errno.h>\n",
-            "#include <sys/errno.h>\n#include <sys/proc_internal.h>\n")
+    replace(variant, "extern void current_cached_proc_cred_update(void);\n",
+            "extern void current_cached_proc_cred_update(void);\nextern int proc_selfpid(void);\n")
     anchor = "\t/* Inherit the interrupt masks from previous context */\n\tif (SPSR_INTERRUPTS_ENABLED(get_saved_state_cpsr(state))) {\n\t\tml_set_interrupts_enabled(TRUE);\n\t}\n"
     replace(variant, anchor, anchor + "\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n"
             "\tif (is_user && proc_selfpid() == 1) {\n"
