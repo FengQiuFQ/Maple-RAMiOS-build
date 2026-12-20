@@ -346,14 +346,15 @@ def compile_graphics(native, mesa, dest):
         assert "end" in code and "???" not in code
 
 
-def compile_host_driver(native, mesa, dest, driver):
+def compile_host_driver(native, mesa, dest, driver, *, extra_sources=(), extra_flags=()):
     build = dest.parent / "mesa-host"
     run(["meson", "setup", build, mesa, *MESA_OPTIONS])
     disasm = build / "src/freedreno/isa/ir3-disasm"
     run(["ninja", "-j3", "-C", build, *ARCHIVES, "src/freedreno/isa/ir3-disasm"])
     exe = dest.parent / driver.stem
-    run(["clang++", *air_flags(native, mesa, build), driver,
+    run(["clang++", *air_flags(native, mesa, build), *extra_flags, driver,
          *(native / "cpp/air-to-nir/src" / file for file in AIR_SOURCES),
+         *extra_sources,
          *(build / archive for archive in ARCHIVES), "-lpthread", "-lm", "-lz",
          *shlex.split(output(["pkg-config", "--libs", "libzstd"])), "-o", exe])
     return exe, disasm
@@ -398,7 +399,55 @@ def compile_pso_link_cost(native, mesa, dest):
     (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
-def build_air_names(root, native, *, graphics=False, sampler_probe=False, pso_link_cost=False):
+def compile_cache_writer(native, mesa, dest):
+    here = Path(__file__).parent
+    out = dest / "cache-writer"
+    out.mkdir()
+    from cache_writer import cache_source, cache_header
+    cache_cpp = native / "cpp/air-to-nir/src/air_cache.cpp"
+    cache_h = native / "cpp/air-to-nir/include/air_to_nir/air_cache_cabi.h"
+    original_cpp, original_header = cache_cpp.read_text(), cache_h.read_text()
+    assert hashlib.sha256(original_cpp.encode()).hexdigest() == "be0bba29f2f58a6a4c7d30be0d2d694a86524c18ba8f96c20a925e799206201e"
+    assert hashlib.sha256(original_header.encode()).hexdigest() == "628dff5ba709ba9ac4b77ca4cd9e3d424f8b4d58a3c1ef31b8cde54ffdbcd226"
+    reference = out / "reference_cache.cpp"
+    reference.write_text(original_cpp.replace("nm_air_cache_", "reference_nm_air_cache_"))
+    cache_cpp.write_text(cache_source(original_cpp), newline="\n")
+    cache_h.write_text(cache_header(original_header), newline="\n")
+    run(["xcrun", "--sdk", "iphoneos", "metal", "-target", "air64-apple-ios18.6",
+         "-std=ios-metal2.3", "-c", here / "ssbo-optional.metal", "-o", out / "ssbo-optional.air"])
+    lib = out / "ssbo-optional.metallib"
+    run(["xcrun", "--sdk", "iphoneos", "metallib", out / "ssbo-optional.air", "-o", lib])
+    exe, _ = compile_host_driver(native, mesa, dest, here / "cache-writer-probe.cpp",
+        extra_sources=[reference], extra_flags=["-fblocks"])
+    run([exe, lib, out], log=out / "semantics.log")
+    records = [json.loads(line) for line in (out / "semantics.log").read_text().splitlines()
+               if line.startswith('{"kind":')]
+    actual = next(item for item in records if item["kind"] == "semantics")
+    assert actual == {"kind": "semantics", "admitted_capacity": 2, "before_commit_hits": 0,
+        "after_commit_hits": 2, "source_released_before_write": True, "real_io_error": -2,
+        "slots_returned_after_error": 2, "device_execution": "not-run"}
+    sdk = output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"])
+    cxx = output(["xcrun", "--sdk", "iphoneos", "--find", "clang++"])
+    target = out / "ios-arm64e"
+    target.mkdir()
+    obj = target / "air_cache.cpp.o"
+    run([cxx, "-target", "arm64e-apple-ios18.6", "-isysroot", sdk,
+         *air_flags(native, mesa, dest.parent / "mesa-host"), "-MMD", "-MF", target / "air_cache.d",
+         "-c", cache_cpp, "-o", obj])
+    (target / "target.txt").write_text(ios_target_log([obj]))
+    for name in ("air_cache_cabi.h", "air_to_nir_cabi.h"):
+        shutil.copy2(cache_h.with_name(name), target / name)
+    shutil.copy2(cache_cpp, target / "air_cache.cpp")
+    manifest = {"records": records, "native_objects_rebuilt": ["air_cache.cpp.o"],
+        "wire_format": 3, "compiler_revision_changed": False,
+        "cache_cpp_sha256": hashlib.sha256(cache_cpp.read_bytes()).hexdigest(),
+        "cache_header_sha256": hashlib.sha256(cache_h.read_bytes()).hexdigest(),
+        "ios_object_sha256": hashlib.sha256(obj.read_bytes()).hexdigest(),
+        "device_execution": "not-run"}
+    (out / "result.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def build_air_names(root, native, *, graphics=False, sampler_probe=False, pso_link_cost=False, cache_writer_probe=False):
     """Compile the upstream descriptor ABI against the same A830 Mesa backend."""
     commit = "80ef94b38ef25e6c671149c409f5d52013f47aad"
     header = "cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h"
@@ -423,9 +472,10 @@ def build_air_names(root, native, *, graphics=False, sampler_probe=False, pso_li
     mesa = checkout(root, "mesa")
     for patch in sorted((native / "patches").glob("000*.patch")):
         run(["patch", "-d", mesa, "-p1", "-i", patch])
-    if not (sampler_probe or pso_link_cost):
+    if not (sampler_probe or pso_link_cost or cache_writer_probe):
         build_ios(native, mesa, dest, air_only=True)
-    target = ("macOS host PSO linkage cost" if pso_link_cost else
+    target = ("macOS host bounded cache writer + one iOS cache object" if cache_writer_probe else
+              "macOS host PSO linkage cost" if pso_link_cost else
               "macOS host sampler probe" if sampler_probe else "arm64e-apple-ios18.6")
     manifest = {"pins": PINS, "names": commit, "target": target,
                 "sources": {p: hashlib.sha256((native / p).read_bytes()).hexdigest()
@@ -436,7 +486,11 @@ def build_air_names(root, native, *, graphics=False, sampler_probe=False, pso_li
         for name in ("sampler-word.patch", "adaptation.json"):
             shutil.copy2(sampler_out / name, dest / name)
         shutil.copy2(Path(__file__).parent / "sampler_word.py", dest / "sampler_word.py")
-        if sampler_probe:
+        if cache_writer_probe:
+            compile_cache_writer(native, mesa, dest)
+            for name in ("cache_writer.py", "async-cache.mm.inc", "cache-writer-probe.cpp", "ssbo-optional.metal"):
+                shutil.copy2(Path(__file__).parent / name, dest / name)
+        elif sampler_probe:
             compile_sampler(native, mesa, dest)
             for name in ("sampler-word.ll", "sampler-word.hpp", "compile-sampler.cpp"):
                 shutil.copy2(Path(__file__).parent / name, dest / name)
@@ -454,16 +508,17 @@ def build_air_names(root, native, *, graphics=False, sampler_probe=False, pso_li
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "build", "air-names", "air-vfx", "sampler-probe", "a830-pso-link-cost"])
+    parser.add_argument("action", choices=["prepare", "build", "air-names", "air-vfx", "sampler-probe", "a830-pso-link-cost", "a830-cache-writer"])
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     root = args.root.resolve()
     native = prepare(root)
     if args.action == "build":
         build(root, native)
-    elif args.action in ("air-names", "air-vfx", "sampler-probe", "a830-pso-link-cost"):
+    elif args.action in ("air-names", "air-vfx", "sampler-probe", "a830-pso-link-cost", "a830-cache-writer"):
         build_air_names(root, native, graphics=args.action != "air-names",
-                        sampler_probe=args.action == "sampler-probe", pso_link_cost=args.action == "a830-pso-link-cost")
+                        sampler_probe=args.action == "sampler-probe", pso_link_cost=args.action == "a830-pso-link-cost",
+                        cache_writer_probe=args.action == "a830-cache-writer")
 
 
 if __name__ == "__main__":

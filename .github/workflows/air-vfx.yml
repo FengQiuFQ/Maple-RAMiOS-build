@@ -5,8 +5,8 @@ on:
       action:
         description: Public host probe
         type: choice
-        default: a830-pso-link-cost
-        options: [a830-pso-link-cost, sampler-probe]
+        default: a830-cache-writer
+        options: [a830-cache-writer, a830-pso-link-cost, sampler-probe]
   push:
     branches: [gen8-air-sampler]
     paths: ['gen8/**', '.github/workflows/air-vfx.yml']
@@ -31,7 +31,7 @@ jobs:
           python -m pip install meson==1.8.3 mako==1.3.10 PyYAML==6.0.2 packaging==25.0
       - name: Run the selected public host probe
         env:
-          PROBE_ACTION: ${{ inputs.action || 'a830-pso-link-cost' }}
+          PROBE_ACTION: ${{ inputs.action || 'a830-cache-writer' }}
         run: |
           set -o pipefail
           export PATH="$(brew --prefix bison)/bin:$PATH"
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ${{ inputs.action == 'sampler-probe' && 'a830-sampler-probe' || 'a830-pso-link-cost' }}
+          name: ${{ inputs.action == 'sampler-probe' && 'a830-sampler-probe' || inputs.action == 'a830-pso-link-cost' && 'a830-pso-link-cost' || 'a830-cache-writer' }}
           path: |
             ${{ runner.temp }}/a830/out/
             gen8-build.txt
