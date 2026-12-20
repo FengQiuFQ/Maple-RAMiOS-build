@@ -369,6 +369,50 @@ def board_pid1_probe(xnu, kernel):
             "\t}\n"
             "\tunix_syscall_kprintf(")
     board_bsd_object(kernel, source, variant, suffix=".pid1")
+    shutil.copy2(variant, OUT / variant.name)
+
+    late = BUILD / "systemcalls.pid1.late-fb.c"
+    shutil.copyfile(variant, late)
+    replace(late, "extern void ace6_usb_candidate_report(void);\n",
+            """#include <console/video_console.h>
+extern struct vc_info vinfo;
+
+static inline __attribute__((always_inline)) void
+ace6_pid1_late_fb(unsigned short code, unsigned int phase, int error)
+{
+	unsigned int group;
+	switch (code) {
+	case SYS_shared_region_check_np: group = 0; break;
+	case SYS_shared_region_map_and_slide_2_np: group = 1; break;
+	case SYS_fsgetpath: group = 2; break;
+	default: return;
+	}
+	uint32_t colour = phase == 2 ? (error ? 0xffff0000u : 0xff00ff00u) : 0xffffffffu;
+	for (unsigned int y = 0; y < 16; y++) {
+		volatile uint32_t *row = (volatile uint32_t *)(vinfo.v_baseaddr +
+		    (vinfo.v_height - 224 + y) * vinfo.v_rowbytes +
+		    (32 + 96 * group + 20 * phase) * (vinfo.v_depth >> 3));
+		for (unsigned int x = 0; x < 16; x++) {
+			row[x] = x == 0 || x == 15 || y == 0 || y == 15 ? 0xffffffffu : colour;
+		}
+	}
+	__asm__ volatile("dsb sy" ::: "memory");
+}
+
+extern void ace6_usb_candidate_report(void);
+""")
+    replace(late, "\tpid = proc_pid(proc);\n",
+            "\tpid = proc_pid(proc);\n"
+            "\tif (pid == 1) ace6_pid1_late_fb(code, 0, 0);\n")
+    call = "\terror = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));\n"
+    replace(late, call,
+            "\tif (pid == 1) ace6_pid1_late_fb(code, 1, 0);\n" + call +
+            "\tif (pid == 1) ace6_pid1_late_fb(code, 2, error);\n")
+    replace(late, "\tcode = uthread->syscall_code;\n",
+            "\tcode = uthread->syscall_code;\n"
+            "\tif (proc_pid(proc) == 1) ace6_pid1_late_fb(code, 2, error);\n")
+    board_bsd_object(kernel, source, late, suffix=".pid1.late-fb")
+    shutil.copy2(late, OUT / late.name)
 
     source = xnu / "osfmk/arm64/sleh.c"
     variant = BUILD / "sleh.pid1.c"

@@ -1,8 +1,8 @@
-name: Ace 6 PLQ110 first EL0 fault trace
+name: Ace 6 PLQ110 PID1 late syscall framebuffer receipts
 on:
   workflow_dispatch:
   push:
-    branches: [ace6/el0-first-fault]
+    branches: [main/pid1-late-fb]
     paths: ['xnu/**', '.github/workflows/xnu.yml']
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Compile PLQ110 first EL0 fault trace objects
+      - name: Compile PLQ110 PID1 late syscall framebuffer receipts
         run: python3 xnu/build.py board-entry
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
