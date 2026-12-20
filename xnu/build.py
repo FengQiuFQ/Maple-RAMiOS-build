@@ -233,6 +233,79 @@ def audit(path):
             "kind": "MH_OBJECT", "architecture": ARCH, "deployment": deployment}
 
 
+def board_bsd_object(kernel, source, variant, callback):
+    """Replay the captured Apple compiler invocation for one board-specific object."""
+    rec = json.loads((kernel / "bsd/RELEASE" / (source.stem + ".o.json")).read_text().strip().rstrip(","))
+    assert source.samefile(rec["file"])
+    obj = OUT / (source.stem + ".plq110.o")
+    command = rec["arguments"]
+    command[command.index(rec["file"])] = str(variant)
+    command[command.index("-o") + 1] = str(obj)
+    command += ["-iquote", str(source.parent)]
+    assert "ARM64_BOARD_CONFIG_PLQ110_SMP" in command
+    original = kernel / "bsd/RELEASE" / (source.stem + ".o")
+    REPORT.setdefault("board_originals", {})[original.name] = audit(original)
+    run(command, cwd=rec["directory"], log=obj.with_suffix(".log").name)
+    undefined = run(["xcrun", "nm", "-uj", obj]).stdout.splitlines()
+    assert undefined.count("_" + callback) == 1
+    REPORT["objects"][obj.name] = audit(obj)
+
+
+def board_bsd_objects(xnu, kernel):
+    source = xnu / "bsd/kern/bsd_init.c"
+    variant = BUILD / "bsd_init.c"
+    shutil.copyfile(source, variant)
+    decl = "extern void bsd_bufferinit(void);"
+    replace(variant, decl, decl + "\nextern void plq110_bsd_start(void);")
+    replace(variant, "\tbsd_bufferinit();\n", "\tbsd_bufferinit();\n\tplq110_bsd_start();\n")
+    board_bsd_object(kernel, source, variant, "plq110_bsd_start")
+
+    board_launch_events(xnu, kernel)
+
+
+def board_launch_exec(xnu, kernel):
+    # Only the full volume target links this variant. Normal root authentication
+    # has already run in bsd_init; use the initial process's existing scratch page.
+    source = xnu / "bsd/kern/kern_exec.c"
+    variant = BUILD / source.name
+    shutil.copyfile(source, variant)
+    alloc = ("mach_vm_allocate_kernel(map, &scratch_addr, map_page_size,\n"
+             "\t    VM_MAP_KERNEL_FLAGS_ANYWHERE());\n")
+    replace(variant, "\t(void) " + alloc,
+            "\textern int ace6_mount_startup_volumes(proc_t, user_addr_t, size_t);\n"
+            "\tkern_return_t kr = " + alloc +
+            "\tif (kr != KERN_SUCCESS) {\n"
+            "\t\tpanic(\"init scratch allocation: %d\", kr);\n\t}\n"
+            "\terror = ace6_mount_startup_volumes(p, scratch_addr, map_page_size);\n"
+            "\tif (error) {\n\t\tpanic(\"startup volume mount: %d\", error);\n\t}\n")
+    replace(variant, "static int\nload_init_program_at_path(",
+            "extern void ace6_boot_exec(int);\n\nstatic int\nload_init_program_at_path(")
+    replace(variant, "\treturn execve(p, &init_exec_args, retval);",
+            "\terror = execve(p, &init_exec_args, retval);\n"
+            "\tace6_boot_exec(error);\n"
+            '\tprintf("ACE6 PID1: exec path=%s rc=%d\\n", path, error);\n'
+            "\treturn error;")
+    board_bsd_object(kernel, source, variant, "ace6_mount_startup_volumes")
+
+
+def board_launch_events(xnu, kernel):
+    """Record only the initial program and its shared-cache mapping result."""
+    board_launch_exec(xnu, kernel)
+    source = xnu / "bsd/vm/vm_unix.c"
+    variant = BUILD / source.name
+    shutil.copyfile(source, variant)
+    replace(variant, "int\nshared_region_map_and_slide_2_np(",
+            "extern void ace6_boot_cache(unsigned, unsigned, int);\n\n"
+            "int\nshared_region_map_and_slide_2_np(")
+    end = "\tkr = _shared_region_map_and_slide(p, files_count, shared_files, mappings_count, mappings);\ndone:\n"
+    replace(variant, end, end +
+            "\tif (proc_isinitproc(p)) {\n"
+            "\t\tace6_boot_cache(files_count, mappings_count, (int)kr);\n"
+            '\t\tprintf("ACE6 PID1: cache-map files=%u mappings=%u rc=%d\\n", '
+            "files_count, mappings_count, (int)kr);\n\t}\n")
+    board_bsd_object(kernel, source, variant, "ace6_boot_cache")
+
+
 def build():
     for name, (repository, revision) in SOURCES.items():
         directory = DEPS / name
@@ -443,7 +516,8 @@ def build():
 
     kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
     component_args = {}
-    for component in ("iokit", "osfmk", "pexpert"):
+    entry_only = sys.argv[1:] == ["board-entry"]
+    for component in (("bsd",) if entry_only else ("iokit", "osfmk", "pexpert")):
         target = kernel_obj / component
         directory = target / CONFIG
         directory.mkdir(parents=True, exist_ok=True)
@@ -457,6 +531,13 @@ def build():
             "CURRENT_MACHINE_CONFIG=PLQ110_SMP", "SOURCE=" + str(XNU / component) + "/",
             "TARGET=" + str(target) + "/", "OBJPATH=" + str(kernel_obj),
             "RELATIVE_SOURCE_PATH=" + component + "/"]
+
+    if entry_only:
+        run(["make", "bsd_init.o", "kern_exec.o", "vm_unix.o", *component_args["bsd"]],
+            cwd=kernel_obj / "bsd" / CONFIG, env=env, log="board-entry.log")
+        board_bsd_objects(XNU, kernel_obj)
+        REPORT["status"] = "SMP storage and launch objects only; no kernel link"
+        return
 
     directory = kernel_obj / "iokit" / CONFIG
     run(["make", "IOPlatformExpert.cpo", *component_args["iokit"]], cwd=directory,
