@@ -1,4 +1,4 @@
-name: Ace 6 SMP 6+2 A830 backend objects
+name: Ace 6 SMP 6+2 A830 pmap object
 on:
   workflow_dispatch:
   push:
@@ -21,12 +21,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Compile pinned A830 sources with the arm64e SMP BSD recipe
-        run: python3 xnu/build.py board-a830
+      - name: Compile the pinned A830 window with SMP pmap
+        run: python3 xnu/build.py board-pmap
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ace6-xnu-11417-smp-a830-${{ matrix.arch }}
+          name: ace6-xnu-11417-smp-pmap-${{ matrix.arch }}
           path: xnu/out/
           if-no-files-found: error
           retention-days: 7

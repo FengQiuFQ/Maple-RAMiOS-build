@@ -23,4 +23,6 @@ with tarfile.open(archive) as upstream:
     for name in lock["source_files"]:
         dest = here.parent / "deps/a830" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(upstream.extractfile("hackios-xnu-kernel-" + repo["commit"] + "/" + name).read())
+        content = upstream.extractfile("hackios-xnu-kernel-" + repo["commit"] + "/" + name).read()
+        assert hashlib.sha256(content).hexdigest() == lock["source_files"][name], name
+        dest.write_bytes(content)

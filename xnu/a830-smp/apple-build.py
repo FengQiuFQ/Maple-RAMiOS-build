@@ -50,7 +50,6 @@ def main():
                "-I", str(xnu / "osfmk"),
                "-I", str(source / "xnu26/files/bsd"),
                "-I", str(source / "xnu26/files/bsd/dev/adreno8"),
-               "-I", str(source / "xnu26/files/iokit/Kernel"),
                "-I", str(source / "common/drivers/board/ace6"),
                "-mgeneral-regs-only"]
     for name, expected in lock["source_files"].items():

@@ -36,6 +36,8 @@
     "Ace6HfiIrq.c"
   ],
   "source_files": {
+    "common/kernel/overlay/osfmk/arm/pmap/ace6_zap_window.inc": "37fd3ffa2f018c991f4e639f9c4a8bfa7a51fe00acdf927c166d4c26d5496c9e",
+    "common/kernel/overlay/osfmk/arm/pmap/ace6_zap_window_abi.h": "828bb94bb25bee5b13d26d86c6d8b8a381b178d94351524352ff5917f8e0262f",
     "LICENSE": "15c02b5b5f49938db79fbc85ff1905ece5d3da7a2c32db5de5b9897eb4fa5f4a",
     "LICENSE.APSL": "e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b",
     "common/drivers/board/ace6/Sm8750Scm.h": "8a0637854d90f3326527c1366b8d59e7a1dbb88fb3fc2750b6f7663a3dd469a4",

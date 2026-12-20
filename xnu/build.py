@@ -517,8 +517,10 @@ def build():
     kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
     component_args = {}
     gpu_only = sys.argv[1:] == ["board-a830"]
+    pmap_only = sys.argv[1:] == ["board-pmap"]
     entry_only = gpu_only or sys.argv[1:] == ["board-entry"]
-    for component in (("bsd",) if entry_only else ("iokit", "osfmk", "pexpert")):
+    components = ("osfmk",) if pmap_only else ("bsd",) if entry_only else ("iokit", "osfmk", "pexpert")
+    for component in components:
         target = kernel_obj / component
         directory = target / CONFIG
         directory.mkdir(parents=True, exist_ok=True)
@@ -532,6 +534,23 @@ def build():
             "CURRENT_MACHINE_CONFIG=PLQ110_SMP", "SOURCE=" + str(XNU / component) + "/",
             "TARGET=" + str(target) + "/", "OBJPATH=" + str(kernel_obj),
             "RELATIVE_SOURCE_PATH=" + component + "/"]
+
+    if pmap_only:
+        run([sys.executable, ROOT / "a830-smp/prepare.py"], log="a830-fetch.log")
+        # Keep the GPU's fixed unmanaged 4K peripheral aperture separate from
+        # the 16K VM page size. Use the unchanged public PLQ110 implementation.
+        src = DEPS / "a830/common/kernel/overlay/osfmk/arm/pmap"
+        dst = XNU / "osfmk/arm/pmap"
+        for name in ("ace6_zap_window.inc", "ace6_zap_window_abi.h"):
+            shutil.copyfile(src / name, dst / name)
+        with (dst / "pmap.c").open("a") as f:
+            f.write('\n#include "ace6_zap_window.inc"\n')
+        cwd = kernel_obj / "osfmk" / CONFIG
+        run(["make", "pmap.o", *component_args["osfmk"]], cwd=cwd, env=env, log="a830-pmap.log")
+        shutil.copy2(cwd / "pmap.o", OUT)
+        REPORT["objects"]["pmap.o"] = audit(OUT / "pmap.o")
+        REPORT["status"] = "SMP A830 pmap object only; no kernel link"
+        return
 
     if gpu_only:
         run(["make", "kern_clock.o", *component_args["bsd"]],
