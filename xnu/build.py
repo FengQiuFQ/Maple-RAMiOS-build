@@ -390,6 +390,16 @@ def board_pid1_probe(xnu, kernel):
     board_bsd_object(kernel, source, variant, suffix=".pid1", component="osfmk")
 
 
+def board_pan_objects(xnu, kernel):
+    # These are the three normal RELEASE consumers of the board's PAN support.
+    # The other non-SPTM consumer is pmap's CONFIG_XNUPOST-only test helper.
+    for relative in ("arm64/copyio.c", "arm64/pcb.c", "arm/arm_init.c"):
+        source = xnu / "osfmk" / relative
+        variant = BUILD / (source.stem + ".pan.c")
+        shutil.copyfile(source, variant)
+        board_bsd_object(kernel, source, variant, suffix=".pan", component="osfmk")
+
+
 def board_fsgetpath_probe(xnu, kernel):
     source = xnu / "bsd/vfs/vfs_syscalls.c"
     variant = BUILD / "vfs_syscalls.pid1.c"
@@ -685,9 +695,10 @@ def build():
              *component_args["osfmk"], "SOURCE=" + str(XNU / "osfmk/mach") + "/",
              "RELATIVE_SOURCE_PATH=osfmk/mach"],
             cwd=mach, env=env, log="mach-mig.log")
-        run(["make", "sleh.o", *component_args["osfmk"]],
+        run(["make", "sleh.o", "copyio.o", "pcb.o", "arm_init.o", *component_args["osfmk"]],
             cwd=kernel_obj / "osfmk" / CONFIG, env=env, log="sleh-original.log")
         board_pid1_probe(XNU, kernel_obj)
+        board_pan_objects(XNU, kernel_obj)
         board_fsgetpath_probe(XNU, kernel_obj)
         wi_object = kernel_obj / "bsd" / CONFIG / "sys_work_interval.o"
         shutil.copy2(wi_object, OUT / "sys_work_interval.ca_client.o")
