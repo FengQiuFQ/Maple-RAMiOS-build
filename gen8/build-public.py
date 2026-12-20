@@ -410,7 +410,8 @@ def compile_cache_writer(native, mesa, dest):
     assert hashlib.sha256(original_cpp.encode()).hexdigest() == "be0bba29f2f58a6a4c7d30be0d2d694a86524c18ba8f96c20a925e799206201e"
     assert hashlib.sha256(original_header.encode()).hexdigest() == "628dff5ba709ba9ac4b77ca4cd9e3d424f8b4d58a3c1ef31b8cde54ffdbcd226"
     reference = out / "reference_cache.cpp"
-    reference.write_text(original_cpp.replace("nm_air_cache_", "reference_nm_air_cache_"))
+    reference.write_text(original_cpp.replace("nm_air_cache_", "reference_nm_air_cache_")
+                         .replace("nm_air_compile_cached", "reference_nm_air_compile_cached"))
     cache_cpp.write_text(cache_source(original_cpp), newline="\n")
     cache_h.write_text(cache_header(original_header), newline="\n")
     run(["xcrun", "--sdk", "iphoneos", "metal", "-target", "air64-apple-ios18.6",
