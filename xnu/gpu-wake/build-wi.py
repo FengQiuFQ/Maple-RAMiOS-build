@@ -46,7 +46,13 @@ def main():
         original.decode().splitlines(True), patched.splitlines(True),
         fromfile="a/osfmk/kern/work_interval.c", tofile="b/osfmk/kern/work_interval.c")))
     directory = kernel / "osfmk/RELEASE"
-    make = ["make", "work_interval.o", *json.loads(args.make_args)]
+    make_args = json.loads(args.make_args)
+    # Direct object targets do not recurse into the normal Mach MIG pass.
+    # Generate its real kernel-side headers/sources before the full native TU.
+    mig = ["make", "build_all_recurse_into_mach", *make_args]
+    (out / "mach-mig.command.json").write_text(json.dumps(mig, indent=2) + "\n")
+    run(mig, directory, out / "mach-mig.log")
+    make = ["make", "work_interval.o", *make_args]
     (out / "make.command.json").write_text(json.dumps(make, indent=2) + "\n")
     run(make, directory, out / "work_interval.log")
     shutil.copyfile(directory / "work_interval.o", out / "work_interval.o")
@@ -66,7 +72,8 @@ def main():
     run(command, record["directory"], out / "Ace6GpuWorkInterval.log")
     report = {"whole_translation_unit": True, "original_work_interval_sha256": overlay.WI_SHA256,
               "source_sha256": sha(source), "objects": {}, "device_executed": False,
-              "perfcontrol_provider_registered": False, "kernel_linked": False}
+              "perfcontrol_provider_registered": False, "kernel_linked": False,
+              "mach_mig_headers": {p.name: sha(p) for p in sorted((directory / "mach").glob("*.h"))}}
     for name in ("work_interval.o", "Ace6GpuWorkInterval.o"):
         path = out / name
         defined = run(["xcrun", "nm", "-gUj", path], out, out / (name + ".defined.txt"))
