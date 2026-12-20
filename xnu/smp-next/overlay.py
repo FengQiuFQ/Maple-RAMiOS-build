@@ -64,8 +64,15 @@ def cpu_sleep(text):
 
 
 def cpu_common(text):
+    text = replace(text, '#include <kern/machine.h>\n',
+                   '#include <kern/machine.h>\n#include <kern/processor.h>\n')
     text = replace(text, 'void\ncpu_exit_wait(int cpu_id)',
-                   '#if defined(PLQ110_SMP)\nextern int32_t armcpu_psci_affinity_info(uint32_t);\n#endif\n\n'
+                   '#if defined(PLQ110_SMP)\n'
+                   'extern int32_t armcpu_psci_affinity_info(uint32_t);\n'
+                   'extern void armcpu_wait_for_first_boot(processor_t);\n\n'
+                   'void\narmcpu_wait_for_first_boot(processor_t processor)\n{\n'
+                   '\tprocessor_wait_for_start(processor, PROCESSOR_FIRST_BOOT);\n}\n'
+                   '#endif\n\n'
                    'void\ncpu_exit_wait(int cpu_id)')
     before = ('\t\t\t\tpanic("CPU %d failed to reach ARM_CPU_ON_SLEEP_PATH: %d", cpu_id, cpu_data_ptr->cpu_sleep_token);\n'
               '\t\t\t}\n\t\t}\n\t}\n}')
@@ -86,7 +93,7 @@ def cpu_common(text):
 
 def armcpu(text):
     text = replace(text, 'extern "C" kern_return_t processor_start (processor_t);',
-                   'extern "C" {\n#include <kern/processor.h>\n}')
+                   'extern "C" void armcpu_wait_for_first_boot (processor_t);')
     text = replace(text, '// Secondary-CPU bring-up evidence (smp=1). Step values: 1 nub started, 2 registered, 3 start thread running,\n'
                    '// 4 PSCI CPU_ON issued, 5 entered initCPU on the new core, 6 GIC redistributor ready, 7 running.',
                    '// Secondary CPU steps: 1 nub started, 2 registration entered, 4 PSCI CPU_ON issued,\n'
@@ -122,7 +129,7 @@ def armcpu(text):
     end = text.index('  // Once every secondary core has started', begin)
     text = text[:begin] + ('  armcpu_smp_wait_entered[self->logicalId] = 1;\n'
                            '  /* XNU 11417 starts this CPU in ml_processor_register; the kext start KPI is retired. */\n'
-                           '  processor_wait_for_start (self->machProcessor, PROCESSOR_FIRST_BOOT);\n'
+                           '  armcpu_wait_for_first_boot (self->machProcessor);\n'
                            '  armcpu_smp_start_waited[self->logicalId] = 1;\n'
                            '  const uint32_t id = self->logicalId;\n'
                            '  IOLog ("PLQ110 SMP online cpu=%u affinity=%#x seen=%#x stage=%u psci=%d sp=%#llx tpidr=%#llx ctr=%#llx ipi=%u timer=%u\\n",\n'

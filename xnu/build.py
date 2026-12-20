@@ -598,8 +598,6 @@ def build():
             elif not value.startswith("-W") and value not in ("-MD", "-MP"):
                 command.append(value)
             index += 1
-        if component == "ArmCpu":
-            command += ["-D", "MACH_KERNEL_PRIVATE"]
         command += ["-I", str(XNU / "osfmk"), "-Wall", "-Wextra", "-Werror",
                     "-Wno-unused-parameter", "-Wno-c99-designator", "-Wno-reorder-init-list",
                     "-Wno-deprecated-enum-enum-conversion"]
