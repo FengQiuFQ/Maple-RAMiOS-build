@@ -111,9 +111,13 @@ def build(mesa, work, artifact, identity):
         run(["meson", "setup", out, mesa, "--wrap-mode=nodownload", "--cross-file", cross,
              *options], env=env, stdout=log, stderr=subprocess.STDOUT)
     with (artifact / "build.log").open("w") as log:
-        run(["ninja", "-C", out, "-j6"], env=env, stdout=log, stderr=subprocess.STDOUT)
+        run(["ninja", "-C", out, "-j6", "src/freedreno/vulkan/libvulkan_freedreno.dylib"],
+            env=env, stdout=log, stderr=subprocess.STDOUT)
     library = out / "src/freedreno/vulkan/libvulkan_freedreno.dylib"
-    assert " T _vk_icdGetInstanceProcAddr" in read(["nm", "-gU", library])
+    exports = read(["nm", "-gU", library])
+    for name in ("vk_icdGetInstanceProcAddr", "annibale_drm_begin_surface_import",
+                 "annibale_drm_end_surface_import"):
+        assert " T _" + name in exports, "missing the paired frontend interface: " + name
     target = artifact / library.name
     shutil.copyfile(library, target)
     build_record = {
