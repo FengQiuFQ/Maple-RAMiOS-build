@@ -283,7 +283,7 @@ def build():
     # pulling in any other development option.
     replace(machine_config, "#  FILESYS_RELEASE= [ FILESYS_BASE ]",
             "#  FILESYS_RELEASE= [ FILESYS_BASE config_union_mounts ]")
-    if sys.argv[1:] in (["tc-second-static"], ["bindfs-tc-r2"]):
+    if sys.argv[1:] in (["tc-second-static"], ["bindfs-tc-r2"], ["r73-foundation-r2"]):
         replace(machine_config,
                 "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root ]",
                 "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root second_static_trust_cache ]")
@@ -423,6 +423,334 @@ def build():
     (OUT / "make-arguments.json").write_text(json.dumps(common, indent=2) + "\n")
     run(["make", "exporthdrs", *common], cwd=XNU, env=env, log="exporthdrs.log")
     run(["make", "installhdrs", *common], cwd=XNU, env=env, log="installhdrs.log")
+    if sys.argv[1:] == ["r73-foundation-r2"]:
+        def patch_one(path, old, new, label):
+            t = path.read_text()
+            if t.count(old) != 1:
+                raise RuntimeError(f"{label}: expected 1 match in {path.name}, got {t.count(old)}")
+            path.write_text(t.replace(old, new, 1))
+
+        # 1. bsd/miscfs/bindfs/bind_vfsops.c: keep initproc gate + allow root when ace6-debug=1
+        bindfs_c = XNU / "bsd/miscfs/bindfs/bind_vfsops.c"
+        patch_one(bindfs_c,
+            '#define BINDFS_ENTITLEMENT "com.apple.private.bindfs-allow"\n',
+            '#include <pexpert/pexpert.h>\n'
+            '#define BINDFS_ENTITLEMENT "com.apple.private.bindfs-allow"\n'
+            'extern int ace6_startup_bindfs_active;\n'
+            'extern int proc_isinitproc(proc_t p);\n'
+            'static bool ace6_debug_bindfs_allowed(kauth_cred_t cred) {\n'
+            '\tuint32_t flag = 0;\n'
+            '\treturn cred != NULL && kauth_cred_getuid(cred) == 0 &&\n'
+            '\t    PE_parse_boot_argn("ace6-debug", &flag, sizeof(flag)) && flag == 1;\n'
+            '}\n',
+            "bindfs hdr")
+        patch_one(bindfs_c,
+            '\tif (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT)) {\n\t\treturn EPERM;\n\t}\n',
+            '\tif (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT) &&\n'
+            '\t    !(ace6_startup_bindfs_active && proc_isinitproc(current_proc())) &&\n'
+            '\t    !ace6_debug_bindfs_allowed(cred)) {\n\t\treturn EPERM;\n\t}\n',
+            "bindfs check")
+
+        # 2. security/mac_process.c: R73 hooks gated on ARM64_BOARD_CONFIG_PLQ110_SMP + ace6-debug=1
+        mp_c = XNU / "security/mac_process.c"
+        patch_one(mp_c,
+            '#include <sys/spawn.h>\n',
+            '#include <sys/spawn.h>\n#include <sys/codesign.h>\n#include <pexpert/pexpert.h>\n',
+            "mp hdr")
+        mp_helpers = (
+            '\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            'static bool ace6_debug_bootarg_enabled(void) {\n'
+            '\tstatic int cached = -1;\n'
+            '\tint val = __atomic_load_n(&cached, __ATOMIC_RELAXED);\n'
+            '\tif (__improbable(val < 0)) {\n'
+            '\t\tuint32_t flag = 0;\n'
+            '\t\tval = (PE_parse_boot_argn("ace6-debug", &flag, sizeof(flag)) && flag == 1) ? 1 : 0;\n'
+            '\t\t__atomic_store_n(&cached, val, __ATOMIC_RELAXED);\n'
+            '\t}\n'
+            '\treturn val == 1;\n'
+            '}\n'
+            'static bool ace6_debug_is_root_cred(kauth_cred_t cred) {\n'
+            '\treturn ace6_debug_bootarg_enabled() && cred != NULL && kauth_cred_getuid(cred) == 0;\n'
+            '}\n'
+            'static bool ace6_debug_is_dev_path(struct vnode *vp) {\n'
+            '\tif (vp == NULLVP) return false;\n'
+            '\tchar *path = zalloc(ZV_NAMEI);\n'
+            '\tif (path == NULL) return false;\n'
+            '\tint len = MAXPATHLEN;\n'
+            '\tbool match = false;\n'
+            '\tif (vn_getpath(vp, path, &len) == 0) {\n'
+            '\t\tmatch = strncmp(path, "/private/var/jb/", 16) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/jb/", 8) == 0 ||\n'
+            '\t\t    strncmp(path, "/private/var/tmp/", 17) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/tmp/", 9) == 0 ||\n'
+            '\t\t    strncmp(path, "/private/var/maple/", 19) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/maple/", 11) == 0 ||\n'
+            '\t\t    strncmp(path, "/private/var/ngpu/", 18) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/ngpu/", 10) == 0;\n'
+            '\t}\n'
+            '\tzfree(ZV_NAMEI, path);\n'
+            '\treturn match;\n'
+            '}\n'
+            '#endif /* ARM64_BOARD_CONFIG_PLQ110_SMP */\n\n'
+        )
+        patch_one(mp_c,
+            'int\nmac_proc_check_debug(proc_ident_t tracing_ident, kauth_cred_t tracing_cred, proc_ident_t traced_ident)\n',
+            mp_helpers + 'int\nmac_proc_check_debug(proc_ident_t tracing_ident, kauth_cred_t tracing_cred, proc_ident_t traced_ident)\n',
+            "mp helpers")
+        patch_one(mp_c,
+            '\tenforce = mac_proc_check_enforce(tracingp);\n\tproc_rele(tracingp);\n',
+            '\tenforce = mac_proc_check_enforce(tracingp);\n\tproc_rele(tracingp);\n'
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_debug_is_root_cred(tracing_cred)) return 0;\n'
+            '#endif\n',
+            "mp check_debug")
+        patch_one(mp_c,
+            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_remote_thread_create',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n'
+            '#endif\n'
+            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_remote_thread_create',
+            "mp remote_thread")
+        patch_one(mp_c,
+            '\tassert(flavor <= TASK_FLAVOR_NAME);\n\n\tMAC_CHECK(proc_check_get_task_with_flavor',
+            '\tassert(flavor <= TASK_FLAVOR_NAME);\n'
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_debug_is_root_cred(cred)) return 0;\n'
+            '#endif\n\n\tMAC_CHECK(proc_check_get_task_with_flavor',
+            "mp get_task")
+        patch_one(mp_c,
+            '\tassert(flavor <= TASK_FLAVOR_NAME);\n\n\tMAC_CHECK(proc_check_expose_task_with_flavor',
+            '\tassert(flavor <= TASK_FLAVOR_NAME);\n'
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_debug_is_root_cred(cred)) return 0;\n'
+            '#endif\n\n\tMAC_CHECK(proc_check_expose_task_with_flavor',
+            "mp expose_task")
+        patch_one(mp_c,
+            '\tif (!mac_proc_check_enforce(proc)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_mprotect',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_debug_bootarg_enabled() &&\n'
+            '\t    ((proc_getcsflags(proc) & CS_DEBUGGED) != 0 ||\n'
+            '\t     (proc->p_lflag & P_LTRACED) != 0 ||\n'
+            '\t     kauth_cred_getuid(current_cached_proc_cred(proc)) == 0)) return 0;\n'
+            '#endif\n'
+            '\tif (!mac_proc_check_enforce(proc)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_mprotect',
+            "mp mprotect")
+        patch_one(mp_c,
+            '\tMAC_CHECK(proc_check_run_cs_invalid, proc);',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_debug_bootarg_enabled()) return 0;\n'
+            '#endif\n'
+            '\tMAC_CHECK(proc_check_run_cs_invalid, proc);',
+            "mp run_cs_invalid")
+        patch_one(mp_c,
+            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_signal',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n'
+            '#endif\n'
+            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_signal',
+            "mp signal")
+        patch_one(mp_c,
+            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_suspend_resume',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n'
+            '#endif\n'
+            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_suspend_resume',
+            "mp suspend_resume")
+        patch_one(mp_c,
+            '\tMAC_POLICY_ITERATE({\n\t\tmpo_proc_check_launch_constraints_t *hook',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_debug_bootarg_enabled() && ace6_debug_is_dev_path(vp)) {\n'
+            '\t\tif (reasonp != NULL) *reasonp = OS_REASON_NULL;\n'
+            '\t\treturn 0;\n'
+            '\t}\n'
+            '#endif\n'
+            '\tMAC_POLICY_ITERATE({\n\t\tmpo_proc_check_launch_constraints_t *hook',
+            "mp launch_constraints")
+
+        # 3. security/mac_vfs.c: root mount + rescue 4K ad-hoc sigs under /private/var/{jb,tmp,maple,ngpu}/
+        mv_c = XNU / "security/mac_vfs.c"
+        patch_one(mv_c,
+            '#include <security/mac_internal.h>\n',
+            '#include <security/mac_internal.h>\n#include <pexpert/pexpert.h>\n',
+            "mv hdr")
+        mv_helpers = (
+            '\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            'static bool ace6_vfs_debug_enabled(void) {\n'
+            '\tstatic int cached = -1;\n'
+            '\tint val = __atomic_load_n(&cached, __ATOMIC_RELAXED);\n'
+            '\tif (__improbable(val < 0)) {\n'
+            '\t\tuint32_t flag = 0;\n'
+            '\t\tval = (PE_parse_boot_argn("ace6-debug", &flag, sizeof(flag)) && flag == 1) ? 1 : 0;\n'
+            '\t\t__atomic_store_n(&cached, val, __ATOMIC_RELAXED);\n'
+            '\t}\n'
+            '\treturn val == 1;\n'
+            '}\n'
+            'static bool ace6_vfs_debug_mount_allowed(kauth_cred_t cred) {\n'
+            '\treturn ace6_vfs_debug_enabled() && cred != NULL && kauth_cred_getuid(cred) == 0;\n'
+            '}\n'
+            '#endif /* ARM64_BOARD_CONFIG_PLQ110_SMP */\n\n'
+        )
+        patch_one(mv_c,
+            'int\nmac_vnode_check_signature(struct vnode *vp, struct cs_blob *cs_blob,\n',
+            mv_helpers + 'int\nmac_vnode_check_signature(struct vnode *vp, struct cs_blob *cs_blob,\n',
+            "mv helpers")
+        mv_text = mv_c.read_text()
+        sig_rescue = (
+            '\t\t\t#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\t\t\tif (ace6_vfs_debug_enabled() &&\n'
+            '\t\t\t    (strncmp(nuwa_path, "/private/var/jb/", 16) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/var/jb/", 8) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/private/var/tmp/", 17) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/var/tmp/", 9) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/private/var/maple/", 19) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/var/maple/", 11) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/private/var/ngpu/", 18) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/var/ngpu/", 10) == 0)) {\n'
+            '\t\t\t\t*cs_flags = (*cs_flags | CS_VALID | CS_SIGNED | CS_PLATFORM_BINARY) & ~CS_REQUIRE_LV;\n'
+            '\t\t\t\tif (signer_type != NULL) *signer_type = 0;\n'
+            '\t\t\t\terror = 0;\n'
+            '\t\t\t\tzfree(ZV_NAMEI, nuwa_path);\n'
+            '\t\t\t\tgoto out;\n'
+            '\t\t\t}\n'
+            '\t\t\t#endif\n'
+        )
+        if 'zfree(ZV_NAMEI, nuwa_path);' in mv_text:
+            # Place right before the final zfree(ZV_NAMEI, nuwa_path) in mac_vnode_check_signature
+            idx = mv_text.index('int\nmac_vnode_check_signature(')
+            end = mv_text.index('\n\tout:', idx)
+            last_zfree = mv_text.rfind('\t\t\tzfree(ZV_NAMEI, nuwa_path);\n', idx, end)
+            assert last_zfree != -1, "nuwa_path zfree not found"
+            mv_text = mv_text[:last_zfree] + sig_rescue + mv_text[last_zfree:]
+            mv_c.write_text(mv_text)
+        else:
+            # Insert standalone check right before out:
+            idx = mv_text.index('int\nmac_vnode_check_signature(')
+            end = mv_text.index('\n\tif (error == 0)', idx) if '\n\tif (error == 0)' in mv_text[idx:idx+4000] else mv_text.index('\n\tMAC_CHECK(vnode_check_signature', idx)
+            standalone = (
+                '\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+                '\tif (error != 0 && ace6_vfs_debug_enabled()) {\n'
+                '\t\tchar *nuwa_path = zalloc(ZV_NAMEI);\n'
+                '\t\tif (nuwa_path != NULL) {\n'
+                '\t\t\tint nuwa_len = MAXPATHLEN;\n'
+                '\t\t\tif (vn_getpath(vp, nuwa_path, &nuwa_len) == 0) {\n'
+                + sig_rescue +
+                '\t\t\t}\n'
+                '\t\t\tzfree(ZV_NAMEI, nuwa_path);\n'
+                '\t\t}\n'
+                '\t}\n'
+                '#endif\n'
+            )
+            mv_text = mv_text[:end] + standalone + mv_text[end:]
+            mv_c.write_text(mv_text)
+        patch_one(mv_c,
+            '\tcred = vfs_context_ucred(ctx);\n\tif (!mac_cred_check_enforce(cred)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(mount_check_mount,',
+            '\tcred = vfs_context_ucred(ctx);\n'
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n'
+            '#endif\n'
+            '\tif (!mac_cred_check_enforce(cred)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(mount_check_mount,',
+            "mv check_mount")
+        patch_one(mv_c,
+            '\tcred = vfs_context_ucred(ctx);\n\tif (!mac_cred_check_enforce(cred)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(mount_check_mount_late,',
+            '\tcred = vfs_context_ucred(ctx);\n'
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n'
+            '#endif\n'
+            '\tif (!mac_cred_check_enforce(cred)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(mount_check_mount_late,',
+            "mv check_mount_late")
+
+        # 4. bsd/kern/kern_exec.c: WebKit ExtensionKit union-root launch constraint fix
+        ke_c = XNU / "bsd/kern/kern_exec.c"
+        ke_helper = r"""
+#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)
+extern int ace6_verified_systemos_device(dev_t *, char *, size_t);
+static bool ace6_ext_launch_mismatch(os_reason_t reason) {
+	static const char marker[] = "c[1]p[1]m[1]e[4]";
+	if (reason == OS_REASON_NULL || reason->osr_namespace != OS_REASON_CODESIGNING ||
+	    reason->osr_code != CODESIGNING_EXIT_REASON_LAUNCH_CONSTRAINT_VIOLATION ||
+	    !reason->osr_kcd_buf || !reason->osr_bufsize) {
+		return false;
+	}
+	kcdata_iter_t it = kcdata_iter(reason->osr_kcd_buf, reason->osr_bufsize);
+	if (!kcdata_iter_valid(it) || kcdata_iter_type(it) != KCDATA_BUFFER_BEGIN_OS_REASON) return false;
+	it = kcdata_iter_find_type(it, EXIT_REASON_USER_DESC);
+	if (!kcdata_iter_valid(it)) return false;
+	const char *desc = kcdata_iter_payload(it);
+	size_t size = kcdata_iter_size(it);
+	for (size_t i = 0; i + sizeof(marker) - 1 <= size; i++) {
+		if (!memcmp(desc + i, marker, sizeof(marker) - 1)) return true;
+	}
+	return false;
+}
+static int ace6_ext_launch_check(proc_t p, struct image_params *imgp, os_reason_t *reason) {
+	static const char prefix[] = "/System/Library/ExtensionKit/Extensions/";
+	*reason = OS_REASON_NULL;
+	int error = mac_proc_check_launch_constraints(p, imgp, reason);
+	if (!error || !ace6_ext_launch_mismatch(*reason)) return error;
+	bool valid = (imgp->ip_csflags & CS_VALID) == CS_VALID;
+	bool vreg = imgp->ip_vp != NULLVP && vnode_vtype(imgp->ip_vp) == VREG;
+	bool same_mnt = vreg && rootvnode && vnode_mount(imgp->ip_vp) == vnode_mount(rootvnode);
+	struct cs_blob *blob = vreg ? csvnode_get_blob(imgp->ip_vp, imgp->ip_arch_offset) : NULL;
+	bool plat = blob != NULL && csblob_get_platform_binary(blob);
+	char path[MAXPATHLEN] = {0}, device[64] = {0};
+	int len = sizeof(path);
+	dev_t systemos = NODEV, mdev = NODEV;
+	int path_err = vreg ? vn_getpath(imgp->ip_vp, path, &len) : EINVAL;
+	bool prefix_ok = !path_err && !strncmp(path, prefix, sizeof(prefix) - 1) && path[sizeof(prefix) - 1];
+	bool src_ok = ace6_verified_systemos_device(&systemos, device, sizeof(device));
+	if (same_mnt) {
+		vnode_t devvp = vfs_devvp(vnode_mount(imgp->ip_vp));
+		if (devvp) { mdev = vnode_specrdev(devvp); vnode_put(devvp); }
+	}
+	if (!valid || !vreg || !same_mnt || !plat || !prefix_ok || !src_ok || mdev != systemos) {
+		return error;
+	}
+	os_reason_free(*reason);
+	*reason = OS_REASON_NULL;
+	return 0;
+}
+#define mac_proc_check_launch_constraints ace6_ext_launch_check
+#endif /* ARM64_BOARD_CONFIG_PLQ110_SMP */
+"""
+        patch_one(ke_c,
+            'static int\nprocess_signature(proc_t p, struct image_params *imgp)\n',
+            ke_helper + 'static int\nprocess_signature(proc_t p, struct image_params *imgp)\n',
+            "ke start")
+        patch_one(ke_c,
+            'return error;\n}\n\n/*\n * Typically as soon as we start executing this process,',
+            'return error;\n}\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n#undef mac_proc_check_launch_constraints\n#endif\n\n/*\n * Typically as soon as we start executing this process,',
+            "ke end")
+
+        run(["git", "diff", "--", "bsd/miscfs/bindfs/bind_vfsops.c", "security/mac_process.c",
+             "security/mac_vfs.c", "bsd/kern/kern_exec.c"],
+            cwd=XNU, log="r73-foundation-r2.patch")
+        kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
+        for component, objs in (
+            ("bsd", [("bind_vfsops.o", "bind_vfsops.o"), ("kern_exec.o", "kern_exec.plq110.o")]),
+            ("security", [("mac_process.o", "mac_process.o"), ("mac_vfs.o", "mac_vfs.o")]),
+        ):
+            directory = kernel_obj / component / CONFIG
+            directory.mkdir(parents=True, exist_ok=True)
+            conf_env = env | {"SRCROOT": str(XNU), "OBJROOT": str(OBJ),
+                              "SOURCE": str(XNU / component / "conf") + "/"}
+            run([XNU / "SETUP/config/doconf", "-c", "-cpu", "arm64", "-soc", "plq110_smp",
+                 "-platform", "iPhoneOS", "-d", directory, "-s", XNU / component / "conf",
+                 "-m", XNU / "config", CONFIG], cwd=XNU, env=conf_env, log=component + "-config.log")
+            cargs = [*common, "SRCROOT=" + str(XNU), "CURRENT_KERNEL_CONFIG=" + CONFIG,
+                     "CURRENT_ARCH_CONFIG=ARM64", "CURRENT_MACHINE_CONFIG=PLQ110_SMP",
+                     "SOURCE=" + str(XNU / component) + "/", "TARGET=" + str(kernel_obj / component) + "/",
+                     "OBJPATH=" + str(kernel_obj), "RELATIVE_SOURCE_PATH=" + component + "/"]
+            for target_obj, out_name in objs:
+                stem = out_name[:-2]
+                run(["make", target_obj, *cargs], cwd=directory, env=env, log=stem + ".log")
+                shutil.copy2(directory / target_obj, OUT / out_name)
+                if (directory / (target_obj + ".json")).exists():
+                    shutil.copy2(directory / (target_obj + ".json"), OUT / (out_name + ".json"))
+                REPORT["objects"][out_name] = audit(OUT / out_name)
+                run(["xcrun", "nm", "-a", OUT / out_name], log=stem + ".nm.txt")
+                run(["xcrun", "otool", "-tvV", OUT / out_name], log=stem + ".disasm.txt")
+        REPORT["status"] = "PLQ110 RELEASE R73 foundation objects (mac_process, mac_vfs, bind_vfsops, kern_exec.plq110); no kernel link"
+        return
     if sys.argv[1:] == ["bindfs-tc-r2"]:
         # Patch 1: allow pre-launchd initproc bindfs mount during ace6_startup_bindfs_active == 1.
         bindfs_c = XNU / "bsd/miscfs/bindfs/bind_vfsops.c"
