@@ -21,12 +21,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Compile PLQ110 arm64e XNU and export link inputs
-        run: python3 xnu/build.py
+      - name: Compile PLQ110 arm64e 39-bit A830 pmap
+        run: python3 xnu/build.py board-pmap
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ace6-xnu-11417-full-l1-${{ matrix.arch }}
+          name: ace6-xnu-11417-pmap-l1-${{ matrix.arch }}
           path: xnu/out/
           if-no-files-found: error
           retention-days: 7
