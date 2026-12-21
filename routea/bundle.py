@@ -146,7 +146,10 @@ def main():
     inputs["files"] = {str(path.relative_to(output)): {"sha256": digest(path), "bytes": path.stat().st_size}
                        for path in members}
     inputs["runtime_qualified"] = False
-    inputs["signature_verification"] = read(["codesign", "--verify", "--strict", bundle])
+    verify_command = ["codesign", "--verify", "--strict", str(bundle)]
+    verified = subprocess.run(verify_command, check=True, capture_output=True, text=True)
+    inputs["signature_verification"] = dict(command=verify_command, exit_code=verified.returncode,
+                                            stdout=verified.stdout, stderr=verified.stderr)
     (output / "bundle-build.json").write_text(json.dumps(inputs, indent=2) + "\n")
     with zipfile.ZipFile(output / "a830-route-a-ios18.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for path in [*members, output / "bundle-build.json"]:

@@ -1,0 +1,119 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1262,7 +1262,6 @@
+ @end
+ @interface NBTexture : NBObject
+ @property(nonatomic) NmbTexture *handle;
+-- (NmbBuffer *)surfaceImportHandle;
+ @property(nonatomic) uint32_t pvrtc;   // the PVRTC format the texture was asked for, decoded into its RGBA8 (0: none)
+ - (void)replacePvrtcRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)bytes length:(size_t)length;
+ @property(nonatomic) NmbTextureDescriptor descriptor;
+@@ -1669,7 +1668,6 @@
+ - (IOSurfaceRef)iosurface {return _surface;}
+ - (NSUInteger)iosurfacePlane {return _surfacePlane;}
+ - (id<MTLBuffer>)buffer {return _surface?nil:(id<MTLBuffer>)_buffer;}
+-- (NmbBuffer *)surfaceImportHandle {return _buffer.handle;}
+ - (NSUInteger)bufferOffset {return _offset;}
+ - (NSUInteger)bufferBytesPerRow {return _rowBytes;}
+ - (id<MTLTexture>)parentTexture {return _parent;}
+@@ -1754,22 +1752,6 @@
+  [self getBytes:bytes bytesPerRow:row bytesPerImage:row*r.size.height fromRegion:r mipmapLevel:level slice:0];
+ }
+ @end
+-// Each surface import owns the runtime Block that imported the SID. Views retain
+-// the same handle, so synchronize that allocation once in each ownership phase.
+-static bool flushSurfaces(NSMutableSet *surfaces,bool invalidate,uint64_t &flushed) {
+- flushed=0;
+- std::set<NmbBuffer *> imports;
+- for(NBTexture *texture in surfaces)if(texture.surface)
+-  if(!imports.insert([texture surfaceImportHandle]).second)gSurfaceFlushDuplicates++;
+- for(NmbBuffer *handle:imports) {
+-  const uint64_t began=nowUs();
+-  const bool ok=invalidate?nmb_buffer_invalidate_host_reads(handle):nmb_buffer_flush_host_writes(handle);
+-  if(!ok)return false;
+-  const uint64_t bytes=nmb_buffer_length(handle);
+-  gSurfaceFlushBytes+=bytes;gTimeSurfaceFlush.add(began);flushed+=bytes;
+- }
+- return true;
+-}
+ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUInteger offset,NSUInteger row,bool surface) {
+  NmbTextureDescriptor descriptor;if(!buffer || !textureDescriptor(d,&descriptor))return nil;
+  NmbTexture *handle=nmb_texture_new_on_buffer(buffer.handle,&descriptor,offset,row,surface);
+@@ -2487,7 +2469,7 @@
+ @property(nonatomic) NmbCommandBuffer *handle;
+ @property(nonatomic,strong) NBQueue *queue;
+ @property(atomic,copy) NSString *encodeFailure;
+-@property(atomic) BOOL committed,failedLocally,cacheFailed,cacheReady;
++@property(atomic) BOOL committed,failedLocally;
+ @property(nonatomic) BOOL nativePresentation;
+ @property(atomic) BOOL submitted;   // the runtime has been given the commit (the encoding thread's half of it, -submit)
+ @property(nonatomic) uint64_t committedUs;
+@@ -4719,17 +4701,16 @@
+  if([what rangeOfString:@"MadeBeforeRecovery"].location!=NSNotFound)endRenderServerAfterGpuLoss();
+ }
+ - (MTLCommandBufferStatus)status {
+- if(self.failedLocally || self.cacheFailed)return MTLCommandBufferStatusError;
++ if(self.failedLocally)return MTLCommandBufferStatusError;
+  // The runtime submits on the committing thread: a commit that submits its own last batch runs the scheduled handlers before
+  // nmb_command_buffer_commit returns, and Metal's status reads Scheduled inside them (as its wait returns after them); the frontend's
+  // own `submitted` is only set after the call, so the runtime's status answers once scheduling has been delivered.
+  if(self.committed && !self.submitted && !_schedulingDelivered)return MTLCommandBufferStatusCommitted;
+- const MTLCommandBufferStatus status=(MTLCommandBufferStatus)nmb_command_buffer_status(_handle);
+- // Runtime retirement precedes its handlers; publish completion after the CPU cache handoff.
+- return status==MTLCommandBufferStatusCompleted && !self.cacheReady?MTLCommandBufferStatusScheduled:status;
++ // The runtime acquires host-cache ownership before publishing its terminal status.
++ return (MTLCommandBufferStatus)nmb_command_buffer_status(_handle);
+ }
+ - (NSError *)error {
+- if(self.failedLocally || self.cacheFailed)return nbError(self.encodeFailure);
++ if(self.failedLocally)return nbError(self.encodeFailure);
+  if(!self.submitted)return nil;
+  if(self.status!=MTLCommandBufferStatusError)return nil;
+  char text[512]={};nmb_command_buffer_error(_handle,text,sizeof text);
+@@ -5093,19 +5074,12 @@
+   dispatch_group_leave(self->_schedulingHandlers);
+  }
+ }
+-// After completion (or a refusal): invalidate the CPU's view of imported surfaces, then completed handlers, once.
++// The runtime completed its host-cache handoff (or ended with an error); release resources and deliver handlers once.
+ - (void)finish {
+  DetailCommandScope commandScope(traceNumber);
+  traceThread(3);
+  frontStage(traceNumber,self.commitIndex,8);
+- uint64_t flushed=0;
+- if(!self.failedLocally && nmb_command_buffer_status(_handle)==MTLCommandBufferStatusCompleted) {
+-  if(!flushSurfaces(_surfaces,true,flushed)) {
+-   [self refuse:[@"surface invalidate: " stringByAppendingString:lastError()]];
+-   self.cacheFailed=YES;gCommitFailures++;
+-  } else self.cacheReady=YES;
+- }
+- frontStage(traceNumber,self.commitIndex,9,flushed,(uint32_t)_surfaces.count);
++ frontStage(traceNumber,self.commitIndex,9,0,(uint32_t)_surfaces.count);
+  if(_dumpAppIndex) {
+   if(self.status==MTLCommandBufferStatusCompleted)for(NSDictionary *read in _dumpPassReads)dumpPrint(_dumpAppIndex,read);
+   else dumpWrite("native-metal dump cb %llu: pass snapshots failed: %s\n",(unsigned long long)_dumpAppIndex,self.error.localizedDescription.UTF8String?:"command refused");
+@@ -5236,12 +5210,7 @@
+   [self refuse:[@"native presentation: " stringByAppendingString:lastError()]];
+  if(!self.encodeFailure) {
+   frontStage(traceNumber,self.commitIndex,4);
+-  const uint64_t fsT0=_cpuProf.active?cpuProfNowNs():0;
+-  uint64_t flushed=0;
+-  if(!flushSurfaces(_surfaces,false,flushed))
+-   [self refuse:[@"surface flush: " stringByAppendingString:lastError()]];
+   if(_cpuProf.active) {
+-   _cpuProf.flushSurfacesNs+=(cpuProfNowNs()-fsT0);
+    if(onEncodeQueue()) {
+     const uint64_t wNow=cpuProfNowNs(),cNow=cpuProfThreadCpuNs();
+     if(gEncProf.curBatchWallStartNs && wNow>=gEncProf.curBatchWallStartNs) {
+@@ -5262,9 +5231,7 @@
+     gEncProf.snapBatches=gEncProf.batches+1;
+    }
+   }
+-  frontStage(traceNumber,self.commitIndex,5,flushed,(uint32_t)_surfaces.count);
+- }
+- if(!self.encodeFailure) {
++  frontStage(traceNumber,self.commitIndex,5,0,(uint32_t)_surfaces.count);
+   if(gLogTextures)dumpSurfacesOnce(_surfaces,_resourceOwners);
+   for(WatchedSource &source:watched){source.hash=hashSource(source.bytes,source.length);gSourcesWatched[source.surface]++;}
+   // Completion owns this reference; the runtime orders the non-owning scheduled callback before it.

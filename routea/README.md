@@ -6,6 +6,7 @@ without rebuilding Turnip or the bundle. The executable uses
 `MTLCreateSystemDefaultDevice`, a 1272 x 2800 BGRA IOSurface, and a GPU signal /
 host release in the middle of a command buffer. It checks original-alias CPU
 reads of a GPU clear, then GPU reads of CPU writes, before whole-buffer
+completion. CPU writes made after the second signal must also survive final
 completion. It returns a JSON receipt and a nonzero exit status on failure.
 The build never installs or runs it. It is a separate artifact and does not
 add members to the six-file component installation.
@@ -64,11 +65,19 @@ The dependent `bundle` job uses the public source revisions pinned in `bundle.py
 and the Turnip artifact from the same workflow run. It compiles the production
 frontend objects before the Rust archive, preserves the arm64e/PAC build steps,
 and packages the complete bundle, publish marker, signature hashes and build
-record. The runtime patch follows the original fifteen public translator patches.
-It admits the real noncoherent host-memory type and implements explicit mapped
-memory flush/invalidate; the KMD also maintains the original IOSurface client
-alias. Frontend completion is published only after the actual GPU completion
-and successful cache handoff. No hardware coherency capability is invented.
+record. The runtime patches follow the original fifteen public translator patches.
+They admit the real noncoherent host-memory type and implement mapped-memory
+flush/invalidate; the KMD also maintains the original IOSurface client alias.
+The production access set covers bound resources, `useResource`, `useHeap` and
+runtime copies independently of the bounded diagnostic manifest. A real GPU
+event boundary acquires the earlier imported-allocation generations before its
+value is exposed to the CPU. A host event release flushes the following segment's
+imports before submission. Copied-texture seed decisions run when that segment
+is ready, after its host waits, so a CPU ownership transition keeps the actual
+upload. Final command retirement uses the same generations before publishing
+its status and handlers; acquiring a generation again performs no invalidation.
+The frontend leaves this handoff to the runtime. No hardware coherency capability
+is invented.
 
 ```sh
 python3 -B routea/bundle.py \
@@ -79,7 +88,10 @@ python3 -B routea/bundle.py \
 The bundle job does not install a LaunchDaemon or change a signature or mount
 authorization policy. Deployment through the system's accepted interface and
 same-build hardware rendering remain separate qualification steps. Intermediate
-shared-event reads are not covered by the command-completion cache handoff.
+shared-event handoff and final retirement are checked by the separate probe; a
+successful build does not record that probe as executed. `bundle-build.json`
+records the normal host `codesign --verify --strict` command, exit code, stdout
+and stderr separately from target policy acceptance.
 
 The iOS 18 frontend also recognizes the 22G100 CameraUI/RenderBox `archive.metallib`
 as an Apple GPU Mach-O cache. Route A never feeds that native GPU image into the

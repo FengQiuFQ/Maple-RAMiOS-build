@@ -1,0 +1,886 @@
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 8a6340fe6cbc2d09cf373c4957533e68e3209d7e..c27449dac440858b2ea1b9300bb0036340bb6391 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -542,14 +542,21 @@ consumer's.
+   udmabuf is refused with `VK_ERROR_OUT_OF_DEVICE_MEMORY` in each type its query offers, and the
+   process's later allocations fail too: a device-local one after either refusal, and a host-cached
+   one after the refusal in the host-cached type.
+-  A non-coherent import needs explicit CPU/GPU ownership transfers. The consumer calls the
+-  unsafe `Block::flush_host_writes` after host writes end and before submission, and
+-  `Block::invalidate_host_reads` after a real GPU completion wait and before host reads. Both
+-  cover the whole imported allocation; the consumer owns its access during maintenance. They
+-  return the original Vulkan error, without submitting or waiting. These calls cover the
+-  Vulkan mapping. Access through the original import pointer or another alias also needs the
+-  platform's external-memory cache synchronization. Command completion and a shared-event
+-  notification do not perform either call automatically.
++  The runtime transfers ownership of each whole imported allocation. It flushes host writes
++  before first GPU use, after a host event releases a segment, and after a prior GPU boundary
++  returned ownership to the host. A real host-waited event acquires all earlier declared GPU
++  writes, including earlier segments and command buffers, before publishing its value or
++  notifying listeners. Final completion acquires before status or handlers. Shared allocation
++  generations prevent either boundary from invalidating the same writes twice after CPU
++  access resumes. Non-coherent types perform the Vulkan cache calls; coherent types only
++  track ownership. GPU resources must be bound or declared through `use_resource` or
++  `use_heap`, and the consumer owns the whole allocation during host access. These calls
++  cover the Vulkan mapping. Access through the original import pointer or another alias also
++  needs the platform's external-memory cache synchronization. The unsafe explicit
++  `Block::flush_host_writes` and `Block::invalidate_host_reads` remain for device work outside
++  the runtime's command buffers and return the original Vulkan result without submitting or
++  waiting. A failed automatic cache call records its original Vulkan call and result as a
++  device loss; the affected command buffer publishes `Error` and runs its completion handlers.
+ - `Device::import_dma_buf(fd, len, release)` (unix) imports a dma-buf
+   (`VK_EXT_external_memory_dma_buf`) only into the first memory type the fd's query offers, and
+   only where that type is host-visible and host-coherent and the buffer's requirements list it;
+diff --git a/crates/metal2vulkan-runtime/src/block.rs b/crates/metal2vulkan-runtime/src/block.rs
+index fcabb46d6d1d4011880a523d0d62e20bb0a72cf0..9fd2141f7dbff92c6af4a7e062dc2e255c814321 100644
+--- a/crates/metal2vulkan-runtime/src/block.rs
++++ b/crates/metal2vulkan-runtime/src/block.rs
+@@ -45,10 +45,12 @@ impl Block {
+     /// A handle of a new claim of `block`, whose info is `info`, on `core`'s device; the device
+     /// keeps the claim by the block's number ([`Core::claims`]).
+     pub(crate) fn claim(core: &Arc<Core>, info: BlockInfo, block: memory::Block) -> Block {
++        let block = Arc::new(block);
++        lock(&core.host_sync).register(&block);
+         let claim = Arc::new(Claim {
+             info,
+             core: Arc::downgrade(core),
+-            block: Mutex::new(Some(Arc::new(block))),
++            block: Mutex::new(Some(block)),
+         });
+         lock(&core.claims).insert(info.id, Arc::downgrade(&claim));
+         Block { claim }
+diff --git a/crates/metal2vulkan-runtime/src/capture.rs b/crates/metal2vulkan-runtime/src/capture.rs
+index bebf33d26812af6e84144261b94cf94d8f006fe2..56f2d506a9d9f1444a6347c564c0b18662c21373 100644
+--- a/crates/metal2vulkan-runtime/src/capture.rs
++++ b/crates/metal2vulkan-runtime/src/capture.rs
+@@ -233,6 +233,7 @@ pub(crate) struct CopyIn {
+     /// ([`times::begin_own`]); None where it runs untimed.
+     pub(crate) stamps: Option<times::Pair>,
+     pub(crate) manifest: crate::obs3::AccessManifest,
++    pub(crate) host_imports: crate::host_sync::Imports,
+     pub(crate) im_upload_bytes: u64,
+ }
+ 
+@@ -326,6 +327,7 @@ pub(crate) fn copy_in(core: &Core, named: &[Modified], number: u64) -> Result<Co
+         });
+     }
+     let mut manifest = crate::obs3::AccessManifest::default();
++    let mut host_imports = crate::host_sync::Imports::default();
+     for modified in named {
+         if let Some((mem, base, block_len)) = modified.cpu.memory.host_import_memory() {
+             let mem_end = base.saturating_add(block_len);
+@@ -333,10 +335,12 @@ pub(crate) fn copy_in(core: &Core, named: &[Modified], number: u64) -> Result<Co
+                 let s = base.saturating_add(modified.offset).saturating_add(start);
+                 let e = base.saturating_add(modified.offset).saturating_add(end);
+                 manifest.record(mem, s, e, mem_end, crate::obs3::ACCESS_READ);
++                host_imports.record(Some((mem, s, e, mem_end)), crate::hazard::Access::Read);
+             }
+         }
+     }
+     manifest.record_over_copies(&into_copies, true);
++    host_imports.copies(&into_copies, true);
+     Ok(CopyIn {
+         recorder,
+         command,
+@@ -344,6 +348,7 @@ pub(crate) fn copy_in(core: &Core, named: &[Modified], number: u64) -> Result<Co
+         images: into.into_iter().map(|(_, image)| image).collect(),
+         stamps,
+         manifest,
++        host_imports,
+         im_upload_bytes,
+     })
+ }
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index b443091b4f0715b2419bc7a8e62b87acc782dd88..434aff30b5078836af57a0bff0a8a8cacccc8d3e 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -283,6 +283,7 @@ impl Pushed {
+ pub(crate) struct Gpu {
+     pub(crate) recorder: Option<Recorder>,
+     pub(crate) native_presentation: bool,
++    pub(crate) host_snapshot: crate::host_sync::Snapshot,
+     pub(crate) segments: Vec<Segment>,
+     /// Each heap's block the commands use (`useHeap:`), once: a block released meanwhile is
+     /// reused only after the command buffer retires.
+@@ -370,6 +371,7 @@ pub(crate) struct Segment {
+     pub(crate) aliased: Option<Box<Aliased>>,
+     /// OBS-3 shadow access manifest for imported host-memory blocks touched by this segment.
+     pub(crate) manifest: crate::obs3::AccessManifest,
++    pub(crate) host_imports: crate::host_sync::Imports,
+     /// INV-IM total `ImageMemory` upload bytes recorded in this segment.
+     pub(crate) im_upload_bytes: u64,
+ }
+@@ -439,6 +441,7 @@ impl CommandBuffer {
+                         gpu: Gpu {
+                             recorder: None,
+                             native_presentation: false,
++                            host_snapshot: crate::host_sync::Snapshot::default(),
+                             segments: vec![Segment::default()],
+                             blocks: Vec::new(),
+                             kept,
+@@ -1124,6 +1127,7 @@ impl Building {
+                         over::record_side(&core.device, command, &back, false, &core.counters)
+                     };
+                     self.last().manifest.record_over_copies(&back, false);
++                    self.last().host_imports.copies(&back, false);
+                     self.host_written |= back.iter().any(|copy| copy.shared);
+                 }
+                 // Its end barrier pays what is owed and starts the hazard sets again.
+@@ -1608,6 +1612,7 @@ impl Building {
+         range: Option<crate::obs3::ImportedRange>,
+         access: Access,
+     ) {
++        self.last().host_imports.record(range, access);
+         let Some(range) = range else {
+             return;
+         };
+@@ -1654,6 +1659,14 @@ impl Building {
+         }
+     }
+ 
++    pub(crate) fn record_host_heap(&mut self, heap: crate::BlockId, access: Access) {
++        let range = self.gpu.blocks.iter()
++            .find(|b| b.memory.id == heap)
++            .and_then(|b| b.memory.host_import_memory())
++            .map(|(memory, base, len)| (memory, base, base + len, base + len));
++        self.last().host_imports.record(range, access);
++    }
++
+     pub(crate) fn mark_manifest_incomplete(&mut self, reason: u32) {
+         self.last().manifest.mark_incomplete(reason);
+     }
+@@ -1741,7 +1754,9 @@ impl Building {
+             unsafe { over::record(&core.device, command, &copies, &core.counters) };
+         let seg = self.last();
+         seg.manifest.record_over_copies(&copies.back, false);
++        seg.host_imports.copies(&copies.back, false);
+         seg.manifest.record_over_copies(&copies.into, true);
++        seg.host_imports.copies(&copies.into, true);
+         seg.im_upload_bytes = seg.im_upload_bytes.saturating_add(im_upload);
+         self.host_written |= host;
+         Ok(())
+@@ -1765,6 +1780,7 @@ impl Building {
+         // layout between commands.
+         let _ = unsafe { over::record_side(&core.device, command, &copies, false, &core.counters) };
+         self.last().manifest.record_over_copies(&copies, false);
++        self.last().host_imports.copies(&copies, false);
+         self.gpu
+             .images
+             .extend(backs.into_iter().map(|(_, _, image)| image));
+@@ -1972,6 +1988,13 @@ pub(crate) fn retire(
+     written: u32,
+     completion: Completion<'_>,
+ ) {
++    let mut error = error;
++    if error.is_none() {
++        if let Err(loss) = crate::host_sync::acquire(core, &gpu.host_snapshot) {
++            crate::complete::lose(core, crate::fault::report(core, loss));
++            error = Some(CommandBufferError::DeviceLost { in_flight: true });
++        }
++    }
+     let Completion {
+         gpu_times,
+         round,
+@@ -2023,6 +2046,7 @@ pub(crate) fn retire(
+         executed,
+         queries,
+         native_presentation: _,
++        host_snapshot: _,
+     } = gpu;
+     if let Some(recorder) = recorder {
+         core.recorders.give_back(core, recorder);
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index b916b2f750b8de28641c9459f8f9ef2d3f281743..d9a433b9db65e66d6a5ca136d7aeed53b53b92f2 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -423,6 +423,7 @@ pub(crate) struct Core {
+     /// lost device's fault report.
+     pub(crate) spans: crate::fault::Spans,
+     pub(crate) obs3_cpu_tags: crate::obs3::Obs3CpuTagRegistry,
++    pub(crate) host_sync: Mutex<crate::host_sync::Ownership>,
+     /// Resource ids, for the hazard sets.
+     pub(crate) ids: Ids,
+     /// The heaps' ids in the hazard sets, which their resources take.
+@@ -1035,6 +1036,7 @@ impl Device {
+             ring: Ring::new(),
+             spans: crate::fault::Spans::default(),
+             obs3_cpu_tags: crate::obs3::Obs3CpuTagRegistry::default(),
++            host_sync: Mutex::new(crate::host_sync::Ownership::default()),
+             ids: Ids::new(),
+             heap_ids: HeapIds::default(),
+             translator,
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index 05ac717b1395170ed28931ba9a82d06d23ab1efd..a3bd52bc04f02921d7a2252e43b4e3f386fe71e4 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -252,7 +252,7 @@ pub struct ComputeCommandEncoder {
+     /// element, or one the device cannot write without a format
+     /// ([`TextureObject::storage_gap`]).
+     declared_unstored_write: Option<StorageGap>,
+-    used_heap: bool,
++    used_heaps: Vec<BlockId>,
+     /// The module, workgroup size and `VkPipeline` of the last dispatch, while the state, the
+     /// threadgroup memory lengths and the imageblock size are unchanged.
+     last: Option<Last>,
+@@ -486,7 +486,7 @@ impl CommandBuffer {
+             declared: Vec::new(),
+             declared_shared_write: false,
+             declared_unstored_write: None,
+-            used_heap: false,
++            used_heaps: Vec::new(),
+             last: None,
+             parameters: Parameters::default(),
+             wrote: false,
+@@ -919,7 +919,9 @@ impl ComputeCommandEncoder {
+         let building = self.building();
+         let block = building.device.block(heap)?;
+         building.keep_block(&block);
+-        self.used_heap = true;
++        if !self.used_heaps.contains(&heap) {
++            self.used_heaps.push(heap);
++        }
+         Ok(())
+     }
+ 
+@@ -1287,9 +1289,19 @@ impl ComputeCommandEncoder {
+             if interface.reads_unbound || interface.writes_unbound {
+                 building.mark_manifest_incomplete(crate::obs3::MANIFEST_REASON_UNBOUND_ESCAPE);
+             }
+-            if self.used_heap {
++            if !self.used_heaps.is_empty() {
+                 building.mark_manifest_incomplete(crate::obs3::MANIFEST_REASON_USE_HEAP);
+             }
++            if interface.reads_unbound || interface.writes_unbound {
++                let access = match (interface.reads_unbound, interface.writes_unbound) {
++                    (true, true) => Access::ReadWrite,
++                    (false, true) => Access::Write,
++                    _ => Access::Read,
++                };
++                for &heap in &self.used_heaps {
++                    building.record_host_heap(heap, access);
++                }
++            }
+             for &(slot, access) in &interface.buffers {
+                 if let Some(Slot::Buffer { buffer, .. }) = self.slots.get(slot as usize) {
+                     building.record_manifest_buffer(BufferObject::object(&**buffer), access);
+diff --git a/crates/metal2vulkan-runtime/src/event.rs b/crates/metal2vulkan-runtime/src/event.rs
+index a70ac0a695d1b72c6b2fcf3515c63fda23d281eb..f23a4c82057bd60e633625f1e4393d78ee0e992b 100644
+--- a/crates/metal2vulkan-runtime/src/event.rs
++++ b/crates/metal2vulkan-runtime/src/event.rs
+@@ -40,6 +40,9 @@ pub(crate) struct EventInner {
+     pub(crate) semaphore: vk::Semaphore,
+     core: Arc<Core>,
+     pub(crate) state: Mutex<EventState>,
++    /// The completion thread watches every submitted signal, even with no host
++    /// query or listener, and `counter` drops these once its real wait succeeds.
++    pub(crate) host_pending: Mutex<VecDeque<(u64, crate::host_sync::Snapshot)>>,
+     /// Signalled whenever the value the host sees rises, and at a loss.
+     changed: Condvar,
+ }
+@@ -81,6 +84,7 @@ impl Device {
+                     listeners: Vec::new(),
+                     lost: false,
+                 }),
++                host_pending: Mutex::new(VecDeque::new()),
+                 changed: Condvar::new(),
+             }),
+             device: self.clone(),
+@@ -272,8 +276,15 @@ impl EventInner {
+         // SAFETY: the semaphore is a timeline semaphore of the device, live while `self` is.
+         let counter = unsafe { self.core.device.get_semaphore_counter_value(self.semaphore) }
+             .map_err(DeviceLoss::of("vkGetSemaphoreCounterValue"))?;
+-        crate::complete::reached_by_wait(&self.core.device, self.semaphore, counter)
+-            .map(|reached| reached.then_some(counter))
++        if !crate::complete::reached_by_wait(&self.core.device, self.semaphore, counter)? {
++            return Ok(None);
++        }
++        let mut pending = lock(&self.host_pending);
++        while let Some((_, snapshot)) = pending.front().filter(|(at, _)| *at <= counter) {
++            crate::host_sync::acquire(&self.core, snapshot)?;
++            pending.pop_front();
++        }
++        Ok(Some(counter))
+     }
+ 
+     /// On the completion thread: takes in a host-waited semaphore value (`counter`, where
+@@ -306,6 +317,7 @@ impl EventInner {
+         let mut state = lock(&self.state);
+         state.lost = true;
+         state.pending.clear();
++        lock(&self.host_pending).clear();
+         state.watched = false;
+         self.changed.notify_all();
+     }
+diff --git a/crates/metal2vulkan-runtime/src/host_sync.rs b/crates/metal2vulkan-runtime/src/host_sync.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..789dddfe7cf5530d180da7c5d7f3dba68d595112
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/host_sync.rs
+@@ -0,0 +1,191 @@
++//! Cache ownership of allocations imported from host pointers.
++//!
++//! Encoders record the resources a command can reach: its bound slots, useResource
++//! declarations and useHeap blocks. Those are Metal's residency contract, including
++//! argument-buffer and device-address accesses. The set is independent of OBS-3.
++//! Each cache operation covers one external allocation, as the import API requires.
++
++use crate::command::DeviceLoss;
++use crate::device::{lock, Core};
++use crate::hazard::Access;
++use crate::memory::Block;
++use crate::obs3::ImportedRange;
++use crate::texture::OverCopy;
++use ash::vk;
++use std::sync::{Arc, Weak};
++
++/// The imported allocations a segment or a runtime copy can access.
++#[derive(Clone, Default)]
++pub(crate) struct Imports(Vec<(vk::DeviceMemory, bool)>);
++
++impl Imports {
++    pub(crate) fn record(&mut self, range: Option<ImportedRange>, access: Access) {
++        let Some((memory, start, end, _)) = range else {
++            return;
++        };
++        if start == end {
++            return;
++        }
++        match self.0.iter_mut().find(|(m, _)| *m == memory) {
++            Some((_, writes)) => *writes |= access.writes(),
++            None => self.0.push((memory, access.writes())),
++        }
++    }
++
++    pub(crate) fn copies(&mut self, copies: &[OverCopy], into: bool) {
++        for copy in copies {
++            self.record(
++                copy.host_import,
++                if into { Access::Read } else { Access::Write },
++            );
++        }
++    }
++}
++
++/// A GPU boundary's allocation generations, retained until acquired or retired.
++#[derive(Clone, Default)]
++pub(crate) struct Snapshot(Vec<(Arc<Block>, u64, u64)>);
++
++struct Imported {
++    block: Weak<Block>,
++    memory: vk::DeviceMemory,
++    accessed: u64,
++    written: u64,
++    acquired: u64,
++    invalidated: u64,
++    flush: bool,
++}
++
++/// Serializes cache calls and generation publication across submit, event and
++/// completion threads. Its weak references retain no device or allocation.
++#[derive(Default)]
++pub(crate) struct Ownership {
++    sequence: u64,
++    imports: Vec<Imported>,
++}
++
++impl Ownership {
++    pub(crate) fn register(&mut self, block: &Arc<Block>) {
++        if block.memory.host_import_memory().is_none() {
++            return;
++        }
++        self.imports.retain(|entry| entry.block.strong_count() != 0);
++        self.imports.push(Imported {
++            block: Arc::downgrade(block),
++            memory: block.memory.device_memory(),
++            accessed: 0,
++            written: 0,
++            acquired: 0,
++            invalidated: 0,
++            flush: true,
++        });
++    }
++
++    /// Before the actual queue call, in its command order. A host-floor release
++    /// flushes only this segment's candidate imports; a submitted GPU signal
++    /// meeting the same wait does not count as a host release.
++    pub(crate) fn submit(
++        &mut self,
++        core: &Core,
++        imports: &Imports,
++        host_release: bool,
++    ) -> Result<(), DeviceLoss> {
++        let mut held = Vec::new();
++        let mut ranges = Vec::new();
++        for &(memory, _) in &imports.0 {
++            if let Some(entry) = self.imports.iter().find(|e| e.memory == memory) {
++                if entry.flush || host_release {
++                    let block = entry.block.upgrade().expect("submitted import is retained");
++                    if let Some(range) = block.memory.host_cache_range(core) {
++                        ranges.push(range);
++                    }
++                    held.push(block);
++                }
++            }
++        }
++        if !ranges.is_empty() {
++            // SAFETY: each whole allocation is mapped and retained; command/floor
++            // order ends the consumer's CPU access before this queue submission.
++            unsafe { core.device.flush_mapped_memory_ranges(&ranges) }
++                .map_err(DeviceLoss::of("vkFlushMappedMemoryRanges"))?;
++        }
++        for &(memory, writes) in &imports.0 {
++            if let Some(entry) = self.imports.iter_mut().find(|e| e.memory == memory) {
++                self.sequence += 1;
++                entry.accessed = self.sequence;
++                if writes {
++                    entry.written = self.sequence;
++                }
++                entry.flush = false;
++            }
++        }
++        Ok(())
++    }
++
++    /// A signal covers earlier submissions on the device's single Vulkan queue,
++    /// including writes in an earlier segment or command buffer.
++    pub(crate) fn snapshot(&mut self) -> Snapshot {
++        self.imports.retain(|entry| entry.block.strong_count() != 0);
++        Snapshot(
++            self.imports
++                .iter()
++                .filter(|e| e.accessed > e.acquired)
++                .filter_map(|e| {
++                    e.block
++                        .upgrade()
++                        .map(|block| (block, e.accessed, e.written))
++                })
++                .collect(),
++        )
++    }
++
++    pub(crate) fn needs_release(&self, memory: vk::DeviceMemory) -> bool {
++        self.imports
++            .iter()
++            .any(|entry| entry.memory == memory && entry.flush)
++    }
++
++    /// Only called after the boundary's real Vulkan host wait succeeded. Event
++    /// values and final command completion share these generations, so observing
++    /// an old boundary again never invalidates later unflushed CPU writes.
++    pub(crate) fn acquire(&mut self, core: &Core, snapshot: &Snapshot) -> Result<(), DeviceLoss> {
++        let mut ranges = Vec::new();
++        for (block, _, written) in &snapshot.0 {
++            let memory = block.memory.device_memory();
++            let entry = self
++                .imports
++                .iter()
++                .find(|e| e.memory == memory)
++                .expect("retained import");
++            if *written > entry.invalidated {
++                if let Some(range) = block.memory.host_cache_range(core) {
++                    ranges.push(range);
++                }
++            }
++        }
++        if !ranges.is_empty() {
++            // SAFETY: snapshot retains each mapped allocation; its signal was
++            // host-waited, and only generations not acquired before are invalidated.
++            unsafe { core.device.invalidate_mapped_memory_ranges(&ranges) }
++                .map_err(DeviceLoss::of("vkInvalidateMappedMemoryRanges"))?;
++        }
++        for (block, accessed, written) in &snapshot.0 {
++            let memory = block.memory.device_memory();
++            let entry = self
++                .imports
++                .iter_mut()
++                .find(|e| e.memory == memory)
++                .expect("retained import");
++            entry.invalidated = entry.invalidated.max(*written);
++            if *accessed > entry.acquired {
++                entry.acquired = *accessed;
++                entry.flush = true;
++            }
++        }
++        Ok(())
++    }
++}
++
++pub(crate) fn acquire(core: &Core, snapshot: &Snapshot) -> Result<(), DeviceLoss> {
++    lock(&core.host_sync).acquire(core, snapshot)
++}
+diff --git a/crates/metal2vulkan-runtime/src/import.rs b/crates/metal2vulkan-runtime/src/import.rs
+index 950ec8cb28a0316ee610442e3d130becd756d008..b65b1bb633acfd00e29832403d6f50f292b5f174 100644
+--- a/crates/metal2vulkan-runtime/src/import.rs
++++ b/crates/metal2vulkan-runtime/src/import.rs
+@@ -790,12 +790,20 @@ impl Device {
+     /// allocations fail too: a device-local one after either refusal, and a host-cached one after
+     /// the refusal in the host-cached type.
+     ///
+-    /// Non-coherent imports require explicit CPU/GPU ownership transfers: after host writes,
+-    /// call [`Block::flush_host_writes`] before submission; after the GPU has really completed,
+-    /// call [`Block::invalidate_host_reads`] before reading. These calls cover accesses through
+-    /// the returned Vulkan mapping. Access through the original `pointer` or another alias
+-    /// additionally needs the platform's external-memory cache synchronization. Importing
+-    /// pages does not supply that platform contract.
++    /// The runtime transfers ownership of each whole imported allocation: it flushes host
++    /// writes before its first GPU use, after a host event releases a segment, and after a
++    /// prior GPU boundary returned ownership to the host. A host-waited event acquires earlier
++    /// GPU writes before publishing the value; final completion does so before status or
++    /// handlers. The two boundaries share generations, so observing the same writes again
++    /// does not invalidate subsequent host writes. Cache calls are needed only for a
++    /// non-coherent type. The consumer owns the whole allocation during its host accesses;
++    /// a GPU use must be bound or declared with `use_resource` or `use_heap`.
++    ///
++    /// These cache calls cover the returned Vulkan mapping. Access through the original
++    /// `pointer` or another alias additionally needs the platform's external-memory cache
++    /// synchronization. Importing pages does not supply that platform contract. The explicit
++    /// [`Block::flush_host_writes`] and [`Block::invalidate_host_reads`] calls remain available
++    /// for a consumer coordinating device work outside the runtime's command buffers.
+     ///
+     /// The block lives, and `release` runs, as for `Device::import_dma_buf` (Unix): `release`,
+     /// Metal's deallocator, runs once the memory is freed, and from then the pages are the
+diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
+index c8fe457325e3d9cd68765f960483a4c7527dc798..819c86f874a783cf18846d77007f310aa9306e61 100644
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -37,6 +37,7 @@ mod fill;
+ pub mod floor;
+ mod function_table;
+ mod hazard;
++mod host_sync;
+ mod host_bytes;
+ mod import;
+ mod indirect;
+diff --git a/crates/metal2vulkan-runtime/src/over.rs b/crates/metal2vulkan-runtime/src/over.rs
+index d254ec224a59b981b7b3d765302e25f3149f1985..0a24248dd5f589dd3314215dcea2447f39239cc6 100644
+--- a/crates/metal2vulkan-runtime/src/over.rs
++++ b/crates/metal2vulkan-runtime/src/over.rs
+@@ -166,10 +166,6 @@ pub(crate) struct Overs {
+     /// The textures used whose images a command wrote since their bytes last went back
+     /// (`Used::buffer_stale`).
+     ahead: usize,
+-    /// M4.7/M4.8 seed-skip: `(texture_id, image, seed_state, seed_tag, gpu_gen)` for leaning
+-    /// non-exported textures whose upload commits `(uploaded_seed, uploaded_gpu_gen)` only once
+-    /// `submit.rs` records the leading copy for `image`.
+-    pending_seed_uploads: Vec<(u32, vk::Image, Arc<OverSeedState>, u64, u64)>,
+ }
+ 
+ /// A texture over a buffer in an image of its own that a segment used.
+@@ -351,20 +347,6 @@ impl Overs {
+             if let Some(st) = &seed_state {
+                 st.invalidate();
+             }
+-        } else if !copy.exported && over_seed_skip_enabled() {
+-            if let Some(st) = &seed_state {
+-                if let Some((cur_tag, gpu_gen, already_uploaded)) = st.check_uploaded(counters) {
+-                    if already_uploaded {
+-                        leans = false;
+-                        if let Some(c) = counters {
+-                            c.note_m47_over_seed_skip(copy.bytes);
+-                        }
+-                    } else {
+-                        self.pending_seed_uploads
+-                            .push((id, copy.image, Arc::clone(st), cur_tag, gpu_gen));
+-                    }
+-                }
+-            }
+         }
+         self.under.insert(copy.memory.block);
+         self.used.push(Used {
+@@ -416,7 +398,6 @@ impl Overs {
+                             if let Some(st) = &self.used[at].seed_state {
+                                 st.invalidate();
+                             }
+-                            self.pending_seed_uploads.retain(|(tid, ..)| *tid != id);
+                             if !self.used[at].buffer_stale {
+                                 self.used[at].buffer_stale = true;
+                                 self.ahead += 1;
+@@ -428,8 +409,6 @@ impl Overs {
+                                     if let Some(st) = &used.seed_state {
+                                         st.invalidate();
+                                     }
+-                                    let other_id = used.texture;
+-                                    self.pending_seed_uploads.retain(|(tid, ..)| *tid != other_id);
+                                 }
+                             }
+                         }
+@@ -450,8 +429,6 @@ impl Overs {
+                         if let Some(st) = &used.seed_state {
+                             st.invalidate();
+                         }
+-                        let tid = used.texture;
+-                        self.pending_seed_uploads.retain(|(id, ..)| *id != tid);
+                     }
+                 }
+             }
+@@ -465,7 +442,6 @@ impl Overs {
+                     st.invalidate();
+                 }
+             }
+-            self.pending_seed_uploads.clear();
+         }
+     }
+ 
+@@ -488,19 +464,12 @@ impl Overs {
+         let mut back = Vec::new();
+         self.backs(&mut back, |_| true);
+         self.used.retain(|used| used.leans);
+-        self.pending_seed_uploads
+-            .retain(|(tid, ..)| self.used.iter().any(|u| u.texture == *tid));
+         back
+     }
+ 
+     /// Of an ended segment: the copies of the textures whose images the leading copy fills.
+-    pub(crate) fn leaning(&self) -> impl Iterator<Item = OverCopy> + '_ {
+-        self.used.iter().map(|used| used.copy)
+-    }
+-
+-    /// Pending IOSurface seed tags to commit once `submit.rs` records the leading upload.
+-    pub(crate) fn pending_seed_uploads(&self) -> &[(u32, vk::Image, Arc<OverSeedState>, u64, u64)] {
+-        &self.pending_seed_uploads
++    pub(crate) fn leaning(&self) -> impl Iterator<Item = (OverCopy, Option<&Arc<OverSeedState>>)> {
++        self.used.iter().map(|used| (used.copy, used.seed_state.as_ref()))
+     }
+ }
+ 
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index b9dc55a1f464adddbd4c5b95398ae5d2ad5d2a88..02a4117100ea43cecb78015bdfc7902d69bba44c 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -3747,6 +3747,14 @@ impl RenderCommandEncoder {
+         }
+         if !self.declared.heaps.is_empty() {
+             building.mark_manifest_incomplete(crate::obs3::MANIFEST_REASON_USE_HEAP);
++            let access = match self.pipeline.as_ref().map(|s| &s.inner.compiled.draws) {
++                Some(draws) if !commands && !draws.writes_unbound => Access::Read,
++                Some(draws) if !commands && !draws.reads_unbound => Access::Write,
++                _ => Access::ReadWrite,
++            };
++            for &heap in &self.declared.heaps {
++                building.record_host_heap(heap, access);
++            }
+         }
+         if let Some((buffer, _)) = (self.factors.as_ref()).filter(|_| patches) {
+             building.record_manifest_buffer(BufferObject::object(&**buffer), Access::Read);
+diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
+index 2abb56bfd2ee8f99e2194902f2bceeacfb9e9427..bf13e01277e573a17d0ea99d87302846e6ec42ec 100644
+--- a/crates/metal2vulkan-runtime/src/submit.rs
++++ b/crates/metal2vulkan-runtime/src/submit.rs
+@@ -337,6 +337,7 @@ pub(crate) struct Upload {
+     /// ([`times::begin_own`]); None where it runs untimed.
+     stamps: Option<times::Pair>,
+     manifest: crate::obs3::AccessManifest,
++    host_imports: crate::host_sync::Imports,
+     im_upload_bytes: u64,
+ }
+ 
+@@ -393,6 +394,7 @@ impl Upload {
+                 leading: None,
+                 stamps: times::begin_own(core, command),
+                 manifest: crate::obs3::AccessManifest::default(),
++                host_imports: crate::host_sync::Imports::default(),
+                 im_upload_bytes: 0,
+             }),
+             Err(error) => {
+@@ -563,6 +565,9 @@ pub(crate) struct Staged {
+     pub(crate) command: Option<vk::CommandBufferSubmitInfo<'static>>,
+     pub(crate) signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
+     pub(crate) manifest: crate::obs3::AccessManifest,
++    pub(crate) host_imports: crate::host_sync::Imports,
++    pub(crate) host_release: bool,
++    pub(crate) host_signals: Vec<(Arc<EventInner>, u64)>,
+     pub(crate) im_upload_bytes: u64,
+ }
+ 
+@@ -946,6 +951,10 @@ impl Work {
+             match &item {
+                 Held::Block(block) => {
+                     if let Some((mem, base, len)) = block.memory.host_import_memory() {
++                        upload.host_imports.record(
++                            Some((mem, base, base.saturating_add(len), base.saturating_add(len))),
++                            crate::hazard::Access::ReadWrite,
++                        );
+                         upload.manifest.record(
+                             mem,
+                             base,
+@@ -957,6 +966,10 @@ impl Work {
+                 }
+                 Held::Texture(image) => {
+                     if let Some((mem, start, end, mem_len)) = image.host_import_range() {
++                        upload.host_imports.record(
++                            Some((mem, start, end, mem_len)),
++                            crate::hazard::Access::ReadWrite,
++                        );
+                         upload.manifest.record(
+                             mem,
+                             start,
+@@ -1902,6 +1915,10 @@ impl WorkState {
+             return Step::Staged;
+         }
+         let segment = &pending.gpu.segments[pending.next];
++        let host_release = segment.waits.iter().any(|(event, value)| {
++            let state = lock(&event.state);
++            state.floor >= *value && state.submitted < *value
++        });
+         // A segment that leans on the leading copy for a buffer an earlier segment of the group
+         // wrote leads its group, so its copy follows the write (`crate::over`); so does one that
+         // reaches a Managed buffer a texture over which an earlier segment of the group wrote, so
+@@ -1977,14 +1994,28 @@ impl WorkState {
+                 group.reached.push(buffer.clone());
+             }
+         }
+-        for copy in segment.overs.leaning() {
++        for (copy, seed) in segment.overs.leaning() {
++            // A host event can release this segment after it was encoded. Decide
++            // the upload here, after that release, rather than trusting an earlier
++            // IOSurface seed: CPU alias writes need not call IOSurfaceUnlock.
++            if let Some(st) = seed {
++                if host_release || lock(&core.host_sync).needs_release(st.imported_host_mem) {
++                    st.invalidate();
++                }
++                if !copy.exported && over::over_seed_skip_enabled() {
++                    if let Some((tag, gpu_gen, uploaded)) = st.check_uploaded(Some(counters)) {
++                        if uploaded {
++                            counters.note_m47_over_seed_skip(copy.bytes);
++                            continue;
++                        }
++                        group.seed_uploads.push((copy.image, Arc::clone(st), tag, gpu_gen));
++                    }
++                }
++            }
+             if !group.overs.iter().any(|kept| kept.image == copy.image) {
+                 group.overs.push(copy);
+             }
+         }
+-        for (_, image, st, tag, gpu_gen) in segment.overs.pending_seed_uploads() {
+-            group.seed_uploads.push((*image, Arc::clone(st), *tag, *gpu_gen));
+-        }
+         for image in &segment.planes {
+             image.keep_plane(&mut group.planes);
+         }
+@@ -2001,7 +2032,7 @@ impl WorkState {
+                 }
+             }
+         }
+-        let staged = stage(segment, &mut group.watch);
++        let staged = stage(segment, &mut group.watch, host_release);
+         let at = (pending.seq, pending.next);
+         if let Some((.., since)) =
+             (fifo.held_since).take_if(|&mut (seq, next, _)| (seq, next) == at)
+@@ -2282,12 +2313,14 @@ fn ready(segment: &Segment) -> bool {
+ /// signal not above the highest value submitted or set is left out, so the semaphore only rises.
+ /// The consumer's binary semaphores of a presenting command buffer's last segment are signalled
+ /// with it.
+-fn stage(segment: &Segment, watch: &mut Vec<Arc<EventInner>>) -> Staged {
++fn stage(segment: &Segment, watch: &mut Vec<Arc<EventInner>>, host_release: bool) -> Staged {
+     let mut staged = Staged {
+         command: segment
+             .command
+             .map(|command| vk::CommandBufferSubmitInfo::default().command_buffer(command)),
+         manifest: segment.manifest.clone(),
++        host_imports: segment.host_imports.clone(),
++        host_release,
+         im_upload_bytes: segment.im_upload_bytes,
+         ..Staged::default()
+     };
+@@ -2298,6 +2331,7 @@ fn stage(segment: &Segment, watch: &mut Vec<Arc<EventInner>>) -> Staged {
+         }
+         state.submitted = *value;
+         state.pending.push_back(*value);
++        staged.host_signals.push((Arc::clone(event), *value));
+         if !state.watched {
+             state.watched = true;
+             watch.push(Arc::clone(event));
+@@ -2492,6 +2526,7 @@ impl Batch {
+         let part = |copy_in: &CopyIn| Staged {
+             command: Some(vk::CommandBufferSubmitInfo::default().command_buffer(copy_in.command)),
+             manifest: copy_in.manifest.clone(),
++            host_imports: copy_in.host_imports.clone(),
+             im_upload_bytes: copy_in.im_upload_bytes,
+             ..Staged::default()
+         };
+@@ -2659,8 +2694,10 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+             let copies: Vec<OverCopy> = backs.iter().map(|(_, copy, _)| *copy).collect();
+             let _ = over::record_side(device, last.command, &copies, false, &core.counters);
+             last.manifest.record_over_copies(&copies, false);
++            last.host_imports.copies(&copies, false);
+             let up = over::record_side(device, last.command, &overs, true, &core.counters);
+             last.manifest.record_over_copies(&overs, true);
++            last.host_imports.copies(&overs, true);
+             up
+         };
+         for (img, st, tag, gpu_gen) in &seed_uploads {
+@@ -2702,11 +2739,14 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+         core.counters.count(Metric::D3d11PlaneSubmissions);
+     }
+     let ahead = uploads.len();
++    let host_release = segments.iter().any(|segment| segment.host_release);
+     segments.splice(
+         0..0,
+         uploads.iter().map(|upload| Staged {
+             command: Some(vk::CommandBufferSubmitInfo::default().command_buffer(upload.command)),
+             manifest: upload.manifest.clone(),
++            host_imports: upload.host_imports.clone(),
++            host_release,
+             im_upload_bytes: upload.im_upload_bytes,
+             ..Staged::default()
+         }),
+@@ -2738,11 +2778,14 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+             waits: Vec::new(),
+             command: Some(vk::CommandBufferSubmitInfo::default().command_buffer(tail.command)),
+             signals: last.signals,
++            host_signals: last.host_signals,
+             manifest: tail.manifest.clone(),
+             im_upload_bytes: tail.im_upload_bytes,
++            ..Staged::default()
+         };
+         let last = Staged {
+             signals: Vec::new(),
++            host_signals: Vec::new(),
+             ..last
+         };
+         match parts.last_mut() {
+@@ -2788,6 +2831,24 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+         // each call is.
+         (core.counters).runtime_command_buffers((uploads.len() + copy_ins.len()) as u64);
+         for part in &parts {
++            for staged in part {
++                let snapshot = {
++                    let mut ownership = lock(&core.host_sync);
++                    if let Err(loss) = ownership.submit(core, &staged.host_imports, staged.host_release) {
++                        ok = Err(loss);
++                        break;
++                    }
++                    (!staged.host_signals.is_empty()).then(|| ownership.snapshot())
++                };
++                if let Some(snapshot) = snapshot {
++                    for (event, value) in &staged.host_signals {
++                        lock(&event.host_pending).push_back((*value, snapshot.clone()));
++                    }
++                }
++            }
++            if ok.is_err() {
++                break;
++            }
+             let merged = infos(part);
+             if core.counters.phase1 {
+                 for info in &merged {
+@@ -2897,6 +2958,17 @@ fn submit(core: &Core, value: u64, uploads: Vec<Upload>, batch: Batch) {
+                 break;
+             }
+         }
++        if ok.is_ok() {
++            // WorkState::close assigns this batch's one progress value to every
++            // finished command buffer. Only the last part signals that value,
++            // so their real completion wait covers this same cumulative snapshot.
++            let snapshot = lock(&core.host_sync).snapshot();
++            for (_, pending, error) in &mut finished {
++                if error.is_none() {
++                    pending.gpu.host_snapshot = snapshot.clone();
++                }
++            }
++        }
+         // M4.9 (#767 Fix #2): Publish OverSeedState strictly AFTER all vkQueueSubmit2 calls
+         // succeed while still holding `core.queues.runtime` (FIFO queue order + Reach::Host
+         // barrier ensures any later CB that observes `(tag, gpu_gen)` executes after our upload).

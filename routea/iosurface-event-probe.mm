@@ -124,6 +124,10 @@ static int run(NSMutableDictionary *receipt) {
         NSDictionary *result = compare(readback.contents, green);
         receipt[@"cpu_to_gpu_to_cpu"] = result;
         secondOK = [result[@"mismatches"] unsignedLongLongValue] == 0;
+        // Neither allocation is accessed by the GPU after this signal. A later
+        // command retirement must not invalidate the same dirty generation again.
+        fill(pixels, blue);
+        fill(readback.contents, blue);
     }
     // Release the queue even after a failed comparison; this does not change its verdict.
     release.signaledValue = 2;
@@ -132,8 +136,17 @@ static int run(NSMutableDictionary *receipt) {
     receipt[@"completion_callback_reached"] = @(timedOut == 0);
     receipt[@"final_status"] = @(command.status);
     if (command.error) receipt[@"command_error"] = command.error.description;
+    BOOL finalOwnershipOK = NO;
+    if (secondReached && !timedOut) {
+        NSDictionary *surfaceResult = compare(pixels, blue);
+        NSDictionary *bufferResult = compare(readback.contents, blue);
+        receipt[@"cpu_writes_survive_completion"] = @{
+            @"surface": surfaceResult, @"buffer": bufferResult };
+        finalOwnershipOK = [surfaceResult[@"mismatches"] unsignedLongLongValue] == 0 &&
+            [bufferResult[@"mismatches"] unsignedLongLongValue] == 0;
+    }
     const BOOL passed = firstReached && secondReached && !endedBeforeRelease && firstOK && secondOK && !timedOut &&
-        command.status == MTLCommandBufferStatusCompleted;
+        finalOwnershipOK && command.status == MTLCommandBufferStatusCompleted;
     receipt[@"passed"] = @(passed);
     CFRelease(surface);
     return passed ? 0 : 1;
