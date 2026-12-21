@@ -1120,7 +1120,7 @@ def build():
         mp_c = XNU / "security/mac_process.c"
         patch_one(mp_c,
             '#include <sys/spawn.h>\n',
-            '#include <sys/spawn.h>\n#include <sys/codesign.h>\n#include <sys/mount.h>\n#include <sys/mount_internal.h>\n#include <sys/ubc.h>\n#include <sys/ubc_internal.h>\n#include <pexpert/pexpert.h>\n',
+            '#include <sys/spawn.h>\n#include <sys/codesign.h>\n#include <sys/mount.h>\n#include <pexpert/pexpert.h>\n',
             "mp hdr")
         mp_helpers = (
             '\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
