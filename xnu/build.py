@@ -283,7 +283,7 @@ def build():
     # pulling in any other development option.
     replace(machine_config, "#  FILESYS_RELEASE= [ FILESYS_BASE ]",
             "#  FILESYS_RELEASE= [ FILESYS_BASE config_union_mounts ]")
-    if sys.argv[1:] == ["tc-second-static"]:
+    if sys.argv[1:] in (["tc-second-static"], ["bindfs-tc-r2"]):
         replace(machine_config,
                 "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root ]",
                 "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root second_static_trust_cache ]")
@@ -423,7 +423,54 @@ def build():
     (OUT / "make-arguments.json").write_text(json.dumps(common, indent=2) + "\n")
     run(["make", "exporthdrs", *common], cwd=XNU, env=env, log="exporthdrs.log")
     run(["make", "installhdrs", *common], cwd=XNU, env=env, log="installhdrs.log")
-    if sys.argv[1:] == ["tc-second-static"]:
+    if sys.argv[1:] == ["bindfs-tc-r2"]:
+        # Patch 1: allow pre-launchd initproc bindfs mount during ace6_startup_bindfs_active == 1.
+        bindfs_c = XNU / "bsd/miscfs/bindfs/bind_vfsops.c"
+        btext = bindfs_c.read_text()
+        b_old_hdr = '#define BINDFS_ENTITLEMENT "com.apple.private.bindfs-allow"\n'
+        b_new_hdr = (
+            '#define BINDFS_ENTITLEMENT "com.apple.private.bindfs-allow"\n'
+            'extern int ace6_startup_bindfs_active;\n'
+            'extern int proc_isinitproc(proc_t p);\n'
+        )
+        assert btext.count(b_old_hdr) == 1
+        btext = btext.replace(b_old_hdr, b_new_hdr, 1)
+        b_old_chk = (
+            '\tif (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT)) {\n'
+            '\t\treturn EPERM;\n'
+            '\t}\n'
+        )
+        b_new_chk = (
+            '\tif (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT) &&\n'
+            '\t    !(ace6_startup_bindfs_active && proc_isinitproc(current_proc()))) {\n'
+            '\t\treturn EPERM;\n'
+            '\t}\n'
+        )
+        assert btext.count(b_old_chk) == 1
+        btext = btext.replace(b_old_chk, b_new_chk, 1)
+        bindfs_c.write_text(btext)
+
+        # Patch 2: enable engineering trust cache module loading (module index >= 2) alongside
+        # CONFIG_SECOND_STATIC_TRUST_CACHE, keeping modules 0 and 1 intact.
+        tc_c = XNU / "bsd/kern/kern_trustcache.c"
+        ttext = tc_c.read_text()
+        t_old = (
+            "#if TRUST_CACHE_INCLUDE_INTERNAL_CODE\n"
+            "\tallow_engineering_caches = true;\n"
+            "#endif\n"
+        )
+        t_new = (
+            "#if TRUST_CACHE_INCLUDE_INTERNAL_CODE\n"
+            "\tallow_engineering_caches = true;\n"
+            "#endif\n"
+            "\tallow_engineering_caches = true;\n"
+        )
+        assert ttext.count(t_old) == 1
+        ttext = ttext.replace(t_old, t_new, 1)
+        tc_c.write_text(ttext)
+
+        run(["git", "diff", "--", "bsd/miscfs/bindfs/bind_vfsops.c", "bsd/kern/kern_trustcache.c"],
+            cwd=XNU, log="bindfs-tc-r2.patch")
         kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
         directory = kernel_obj / "bsd" / CONFIG
         directory.mkdir(parents=True, exist_ok=True)
@@ -436,14 +483,16 @@ def build():
                 "CURRENT_ARCH_CONFIG=ARM64", "CURRENT_MACHINE_CONFIG=PLQ110_SMP",
                 "SOURCE=" + str(XNU / "bsd") + "/", "TARGET=" + str(kernel_obj / "bsd") + "/",
                 "OBJPATH=" + str(kernel_obj), "RELATIVE_SOURCE_PATH=bsd/"]
-        run(["make", "kern_trustcache.o", *args], cwd=directory, env=env,
-            log="kern_trustcache.log")
-        for name in ("kern_trustcache.o", "kern_trustcache.o.json"):
-            shutil.copy2(directory / name, OUT / name)
-        REPORT["objects"]["kern_trustcache.o"] = audit(OUT / "kern_trustcache.o")
-        run(["xcrun", "nm", "-a", OUT / "kern_trustcache.o"], log="kern_trustcache.nm.txt")
-        run(["xcrun", "otool", "-tvV", OUT / "kern_trustcache.o"], log="kern_trustcache.disasm.txt")
-        REPORT["status"] = "PLQ110 RELEASE second static trust-cache single object; no kernel link"
+        for obj in ("kern_trustcache.o", "bind_vfsops.o"):
+            stem = obj[:-2]
+            run(["make", obj, *args], cwd=directory, env=env, log=stem + ".log")
+            for name in (obj, obj + ".json"):
+                if (directory / name).exists():
+                    shutil.copy2(directory / name, OUT / name)
+            REPORT["objects"][obj] = audit(OUT / obj)
+            run(["xcrun", "nm", "-a", OUT / obj], log=stem + ".nm.txt")
+            run(["xcrun", "otool", "-tvV", OUT / obj], log=stem + ".disasm.txt")
+        REPORT["status"] = "PLQ110 RELEASE bind_vfsops.o + kern_trustcache.o (allow_engineering_caches=true); no kernel link"
         return
     # Use libdispatch's real kernel logging target, with the exported XNU SDK.
     firehose_config = DEPS / "libdispatch/xcodeconfig/libfirehose_kernel.xcconfig"
