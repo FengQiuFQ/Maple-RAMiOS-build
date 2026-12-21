@@ -451,6 +451,16 @@ def build():
             '\t    !ace6_debug_bindfs_allowed(cred)) {\n\t\treturn EPERM;\n\t}\n',
             "bindfs check")
 
+        def patch_in_fn(path, fn_header, anchor, insert, label):
+            t = path.read_text()
+            start = t.find(fn_header)
+            if start < 0:
+                raise RuntimeError(f"{label}: function header not found in {path.name}: {fn_header!r}")
+            pos = t.find(anchor, start)
+            if pos < 0:
+                raise RuntimeError(f"{label}: anchor not found after {fn_header!r} in {path.name}: {anchor!r}")
+            path.write_text(t[:pos] + insert + t[pos:])
+
         # 2. security/mac_process.c: R73 hooks gated on ARM64_BOARD_CONFIG_PLQ110_SMP + ace6-debug=1
         mp_c = XNU / "security/mac_process.c"
         patch_one(mp_c,
@@ -497,74 +507,42 @@ def build():
             'int\nmac_proc_check_debug(proc_ident_t tracing_ident, kauth_cred_t tracing_cred, proc_ident_t traced_ident)\n',
             mp_helpers + 'int\nmac_proc_check_debug(proc_ident_t tracing_ident, kauth_cred_t tracing_cred, proc_ident_t traced_ident)\n',
             "mp helpers")
-        patch_one(mp_c,
-            '\tenforce = mac_proc_check_enforce(tracingp);\n\tproc_rele(tracingp);\n',
-            '\tenforce = mac_proc_check_enforce(tracingp);\n\tproc_rele(tracingp);\n'
-            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
-            '\tif (ace6_debug_is_root_cred(tracing_cred)) return 0;\n'
-            '#endif\n',
+        patch_in_fn(mp_c, 'mac_proc_check_debug(', '\tif (!enforce) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(tracing_cred)) return 0;\n#endif\n',
             "mp check_debug")
-        patch_one(mp_c,
-            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_remote_thread_create',
-            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
-            '\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n'
-            '#endif\n'
-            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_remote_thread_create',
+        patch_in_fn(mp_c, 'mac_proc_check_remote_thread_create(', '\tif (!mac_proc_check_enforce(curp)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n#endif\n',
             "mp remote_thread")
-        patch_one(mp_c,
-            '\tassert(flavor <= TASK_FLAVOR_NAME);\n\n\tMAC_CHECK(proc_check_get_task_with_flavor',
-            '\tassert(flavor <= TASK_FLAVOR_NAME);\n'
-            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
-            '\tif (ace6_debug_is_root_cred(cred)) return 0;\n'
-            '#endif\n\n\tMAC_CHECK(proc_check_get_task_with_flavor',
+        patch_in_fn(mp_c, 'mac_proc_check_get_task(', '\tMAC_CHECK(proc_check_get_task_with_flavor',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(cred)) return 0;\n#endif\n',
             "mp get_task")
-        patch_one(mp_c,
-            '\tassert(flavor <= TASK_FLAVOR_NAME);\n\n\tMAC_CHECK(proc_check_expose_task_with_flavor',
-            '\tassert(flavor <= TASK_FLAVOR_NAME);\n'
-            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
-            '\tif (ace6_debug_is_root_cred(cred)) return 0;\n'
-            '#endif\n\n\tMAC_CHECK(proc_check_expose_task_with_flavor',
+        patch_in_fn(mp_c, 'mac_proc_check_expose_task(', '\tMAC_CHECK(proc_check_expose_task_with_flavor',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(cred)) return 0;\n#endif\n',
             "mp expose_task")
-        patch_one(mp_c,
-            '\tif (!mac_proc_check_enforce(proc)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_mprotect',
+        patch_in_fn(mp_c, 'mac_proc_check_mprotect(', '\tif (!mac_proc_check_enforce(proc)) {',
             '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
             '\tif (ace6_debug_bootarg_enabled() &&\n'
             '\t    ((proc_getcsflags(proc) & CS_DEBUGGED) != 0 ||\n'
             '\t     (proc->p_lflag & P_LTRACED) != 0 ||\n'
             '\t     kauth_cred_getuid(current_cached_proc_cred(proc)) == 0)) return 0;\n'
-            '#endif\n'
-            '\tif (!mac_proc_check_enforce(proc)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_mprotect',
+            '#endif\n',
             "mp mprotect")
-        patch_one(mp_c,
-            '\tMAC_CHECK(proc_check_run_cs_invalid, proc);',
-            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
-            '\tif (ace6_debug_bootarg_enabled()) return 0;\n'
-            '#endif\n'
-            '\tMAC_CHECK(proc_check_run_cs_invalid, proc);',
+        patch_in_fn(mp_c, 'mac_proc_check_run_cs_invalid(', '\tMAC_CHECK(proc_check_run_cs_invalid',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_bootarg_enabled()) return 0;\n#endif\n',
             "mp run_cs_invalid")
-        patch_one(mp_c,
-            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_signal',
-            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
-            '\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n'
-            '#endif\n'
-            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_signal',
+        patch_in_fn(mp_c, 'mac_proc_check_signal(', '\tif (!mac_proc_check_enforce(curp)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n#endif\n',
             "mp signal")
-        patch_one(mp_c,
-            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_suspend_resume',
-            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
-            '\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n'
-            '#endif\n'
-            '\tif (!mac_proc_check_enforce(curp)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(proc_check_suspend_resume',
+        patch_in_fn(mp_c, 'mac_proc_check_suspend_resume(', '\tif (!mac_proc_check_enforce(curp)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n#endif\n',
             "mp suspend_resume")
-        patch_one(mp_c,
-            '\tMAC_POLICY_ITERATE({\n\t\tmpo_proc_check_launch_constraints_t *hook',
+        patch_in_fn(mp_c, 'mac_proc_check_launch_constraints(', '\tMAC_POLICY_ITERATE({',
             '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
             '\tif (ace6_debug_bootarg_enabled() && ace6_debug_is_dev_path(vp)) {\n'
             '\t\tif (reasonp != NULL) *reasonp = OS_REASON_NULL;\n'
             '\t\treturn 0;\n'
             '\t}\n'
-            '#endif\n'
-            '\tMAC_POLICY_ITERATE({\n\t\tmpo_proc_check_launch_constraints_t *hook',
+            '#endif\n',
             "mp launch_constraints")
 
         # 3. security/mac_vfs.c: root mount + rescue 4K ad-hoc sigs under /private/var/{jb,tmp,maple,ngpu}/
@@ -614,20 +592,15 @@ def build():
             '\t\t\t}\n'
             '\t\t\t#endif\n'
         )
-        if 'zfree(ZV_NAMEI, nuwa_path);' in mv_text:
-            # Place right before the final zfree(ZV_NAMEI, nuwa_path) in mac_vnode_check_signature
-            idx = mv_text.index('int\nmac_vnode_check_signature(')
-            end = mv_text.index('\n\tout:', idx)
-            last_zfree = mv_text.rfind('\t\t\tzfree(ZV_NAMEI, nuwa_path);\n', idx, end)
+        idx = mv_text.index('int\nmac_vnode_check_signature(')
+        out_lbl = mv_text.find('\nout:', idx)
+        if 'zfree(ZV_NAMEI, nuwa_path);' in mv_text[idx:out_lbl]:
+            last_zfree = mv_text.rfind('\t\t\tzfree(ZV_NAMEI, nuwa_path);\n', idx, out_lbl)
             assert last_zfree != -1, "nuwa_path zfree not found"
             mv_text = mv_text[:last_zfree] + sig_rescue + mv_text[last_zfree:]
-            mv_c.write_text(mv_text)
         else:
-            # Insert standalone check right before out:
-            idx = mv_text.index('int\nmac_vnode_check_signature(')
-            end = mv_text.index('\n\tif (error == 0)', idx) if '\n\tif (error == 0)' in mv_text[idx:idx+4000] else mv_text.index('\n\tMAC_CHECK(vnode_check_signature', idx)
             standalone = (
-                '\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+                '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
                 '\tif (error != 0 && ace6_vfs_debug_enabled()) {\n'
                 '\t\tchar *nuwa_path = zalloc(ZV_NAMEI);\n'
                 '\t\tif (nuwa_path != NULL) {\n'
@@ -640,23 +613,13 @@ def build():
                 '\t}\n'
                 '#endif\n'
             )
-            mv_text = mv_text[:end] + standalone + mv_text[end:]
-            mv_c.write_text(mv_text)
-        patch_one(mv_c,
-            '\tcred = vfs_context_ucred(ctx);\n\tif (!mac_cred_check_enforce(cred)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(mount_check_mount,',
-            '\tcred = vfs_context_ucred(ctx);\n'
-            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
-            '\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n'
-            '#endif\n'
-            '\tif (!mac_cred_check_enforce(cred)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(mount_check_mount,',
+            mv_text = mv_text[:out_lbl + 1] + standalone + mv_text[out_lbl + 1:]
+        mv_c.write_text(mv_text)
+        patch_in_fn(mv_c, 'mac_mount_check_mount(', '\tif (!mac_cred_check_enforce(cred)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n#endif\n',
             "mv check_mount")
-        patch_one(mv_c,
-            '\tcred = vfs_context_ucred(ctx);\n\tif (!mac_cred_check_enforce(cred)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(mount_check_mount_late,',
-            '\tcred = vfs_context_ucred(ctx);\n'
-            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
-            '\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n'
-            '#endif\n'
-            '\tif (!mac_cred_check_enforce(cred)) {\n\t\treturn 0;\n\t}\n\n\tMAC_CHECK(mount_check_mount_late,',
+        patch_in_fn(mv_c, 'mac_mount_check_mount_late(', '\tif (!mac_cred_check_enforce(cred)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n#endif\n',
             "mv check_mount_late")
 
         # 4. bsd/kern/kern_exec.c: WebKit ExtensionKit union-root launch constraint fix
