@@ -16,6 +16,8 @@ map/unmap operations, keep absolute fence deadlines in the kernel's clock domain
 and wait for completed input dependencies before submitting to another queue.
 The A830 ID is already in this Mesa revision. Buffer addresses remain allocated
 by the existing kernel; this build does not enable a new hardware coherency mode.
+The Metal runtime creates its Vulkan instance without presentation. This build
+therefore omits Mesa WSI; the original CA/IOMFB path submits completed IOSurfaces.
 
 Run in a fresh output directory on macOS with Xcode 16.4 and the iPhoneOS SDK:
 

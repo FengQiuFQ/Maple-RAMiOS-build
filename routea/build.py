@@ -95,7 +95,7 @@ def build(mesa, work, artifact, identity):
     source_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     options = [
         "-Dgallium-drivers=", "-Dvulkan-drivers=freedreno", "-Dfreedreno-kmds=msm",
-        "-Dplatforms=macos", "-Dglx=disabled", "-Degl=disabled", "-Dgbm=disabled",
+        "-Dplatforms=", "-Dglx=disabled", "-Degl=disabled", "-Dgbm=disabled",
         "-Dopengl=false", "-Dgles1=disabled", "-Dgles2=disabled", "-Dllvm=disabled",
         "-Dshared-glapi=disabled", "-Dxmlconfig=disabled", "-Dshader-cache=enabled",
         "-Dtools=", "-Dbuild-tests=false", "-Dvideo-codecs=", "-Dvulkan-layers=",
