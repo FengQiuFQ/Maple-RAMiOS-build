@@ -1,4 +1,4 @@
-name: A830 iOS 18 Route A Turnip
+name: A830 iOS 18 Route A graphics
 on:
   workflow_dispatch:
 permissions:
@@ -30,6 +30,44 @@ jobs:
             routea-out/*.json
             routea-out/*.log
             routea-out/*.dylib
+            routea-out/*.txt
             routea-out/work/build/meson-logs/meson-log.txt
+          if-no-files-found: error
+          retention-days: 7
+  bundle:
+    needs: turnip
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ace6-a830-turnip-ios18
+          path: paired-turnip
+      - name: Install the public Rust and shader toolchains
+        run: |
+          brew install llvm glslang
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+      - name: Build the paired Metal frontend and runtime
+        run: |
+          python3 -B routea/bundle.py \
+            --turnip paired-turnip/libvulkan_freedreno.dylib \
+            --turnip-record paired-turnip/turnip-build.json \
+            --out bundle-out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ace6-a830-route-a-ios18
+          path: |
+            bundle-out/*.json
+            bundle-out/*.log
+            bundle-out/*.zip
+            bundle-out/work/UniXNU/build/adreno-metal-bridge/*.log
+            bundle-out/work/UniXNU/build/adreno-metal-bridge/ios18/*.json
           if-no-files-found: error
           retention-days: 7

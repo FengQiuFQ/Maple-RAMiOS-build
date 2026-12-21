@@ -1,0 +1,116 @@
+--- a/src/annibale-drm/annibale_drm.c
++++ b/src/annibale-drm/annibale_drm.c
+@@ -449,6 +449,7 @@
+ static _Thread_local struct {
+ 	struct annibale_drm_surface surface;
+ 	const void *alias;
++	void *client_pointer;
+ } surface_import;
+ 
+ int
+@@ -475,6 +476,7 @@
+ 	*allocation_bytes = surface.size;
+ 	surface_import.surface = surface;
+ 	surface_import.alias = NULL;
++	surface_import.client_pointer = *allocation_base;
+ 	return 0;
+ }
+ 
+@@ -488,7 +490,7 @@
+  * AllocateMemory must use that alias and stay inside the real descriptor. */
+ int
+ annibale_drm_surface_host(const void *pointer, uint64_t size, int do_import,
+-    struct annibale_drm_surface *surface)
++    struct annibale_drm_surface *surface, void **client_pointer)
+ {
+ 	if (surface_import.surface.surface == 0 || pointer == NULL ||
+ 	    size > surface_import.surface.size ||
+@@ -507,6 +509,8 @@
+ 			return -error;
+ 		}
+ 	}
++	if (client_pointer != NULL)
++		*client_pointer = surface_import.client_pointer;
+ 	return 0;
+ }
+ 
+--- a/src/annibale-drm/xf86drm.h
++++ b/src/annibale-drm/xf86drm.h
+@@ -118,7 +118,7 @@
+ __attribute__((visibility("default")))
+ void annibale_drm_end_surface_import(void);
+ int annibale_drm_surface_host(const void *pointer, uint64_t size, int do_import,
+-    struct annibale_drm_surface *surface);
++    struct annibale_drm_surface *surface, void **client_pointer);
+ 
+ #ifdef __cplusplus
+ }
+--- a/src/freedreno/vulkan/tu_knl_drm_msm.cc
++++ b/src/freedreno/vulkan/tu_knl_drm_msm.cc
+@@ -1182,7 +1182,7 @@
+                             const void *pointer, uint32_t *memory_types)
+ {
+    struct annibale_drm_surface surface;
+-   if (annibale_drm_surface_host(pointer, 0, 0, &surface) != 0)
++   if (annibale_drm_surface_host(pointer, 0, 0, &surface, NULL) != 0)
+       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+ 
+    *memory_types = 0;
+@@ -1199,12 +1199,12 @@
+ 
+ static VkResult
+ msm_bo_init_host(struct tu_device *dev, struct tu_bo **out_bo,
+-                 void *pointer, uint64_t size)
++                 void *pointer, uint64_t size, void **client_pointer)
+ {
+    struct annibale_drm_surface surface;
+    VkResult result = VK_SUCCESS;
+    u_rwlock_wrlock(&dev->dma_bo_lock);
+-   if (annibale_drm_surface_host(pointer, size, 1, &surface) != 0) {
++   if (annibale_drm_surface_host(pointer, size, 1, &surface, client_pointer) != 0) {
+       u_rwlock_wrunlock(&dev->dma_bo_lock);
+       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+    }
+--- a/src/freedreno/vulkan/tu_knl.h
++++ b/src/freedreno/vulkan/tu_knl.h
+@@ -141,7 +141,7 @@
+    VkResult (*bo_init_dmabuf)(struct tu_device *dev, struct tu_bo **out_bo,
+                               uint64_t size, enum tu_bo_alloc_flags flags, int prime_fd);
+    VkResult (*bo_init_host)(struct tu_device *dev, struct tu_bo **out_bo,
+-                            void *pointer, uint64_t size);
++                            void *pointer, uint64_t size, void **client_pointer);
+    VkResult (*host_pointer_properties)(struct tu_physical_device *dev,
+                                        const void *pointer, uint32_t *memory_types);
+    int (*bo_export_dmabuf)(struct tu_device *dev, struct tu_bo *bo);
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3697,9 +3697,8 @@
+          result = vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+       } else {
+          result = device->instance->knl->bo_init_host(device, &mem->bo,
+-                    host_info->pHostPointer, pAllocateInfo->allocationSize);
+-         if (result == VK_SUCCESS)
+-            mem->host_pointer = host_info->pHostPointer;
++                    host_info->pHostPointer, pAllocateInfo->allocationSize,
++                    &mem->host_pointer);
+       }
+    } else if (fd_info && fd_info->handleType) {
+       assert(fd_info->handleType ==
+@@ -3961,6 +3960,17 @@
+    for (uint32_t i = 0; i < count; i++) {
+       VK_FROM_HANDLE(tu_device_memory, mem, ranges[i].memory);
+       tu_bo_sync_cache(device, mem->bo, ranges[i].offset, ranges[i].size, op);
++      if (mem->host_pointer) {
++         /* Metal contents retains the original IOSurface client VA. That VA is
++          * outside Vulkan's map contract, so this platform also maintains it. */
++         char *start = (char *)mem->host_pointer + ranges[i].offset;
++         VkDeviceSize size = ranges[i].size == VK_WHOLE_SIZE
++                                ? mem->size - ranges[i].offset : ranges[i].size;
++         if (op == TU_MEM_SYNC_CACHE_TO_GPU)
++            util_flush_range(start, size);
++         else
++            util_flush_inval_range(start, size);
++      }
+    }
+ 
+    return VK_SUCCESS;

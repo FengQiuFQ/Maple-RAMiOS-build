@@ -1,0 +1,229 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1259,6 +1259,7 @@
+ @end
+ @interface NBTexture : NBObject
+ @property(nonatomic) NmbTexture *handle;
++- (NmbBuffer *)surfaceImportHandle;
+ @property(nonatomic) uint32_t pvrtc;   // the PVRTC format the texture was asked for, decoded into its RGBA8 (0: none)
+ - (void)replacePvrtcRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)bytes length:(size_t)length;
+ @property(nonatomic) NmbTextureDescriptor descriptor;
+@@ -1659,6 +1660,7 @@
+ - (IOSurfaceRef)iosurface {return _surface;}
+ - (NSUInteger)iosurfacePlane {return _surfacePlane;}
+ - (id<MTLBuffer>)buffer {return _surface?nil:(id<MTLBuffer>)_buffer;}
++- (NmbBuffer *)surfaceImportHandle {return _buffer.handle;}
+ - (NSUInteger)bufferOffset {return _offset;}
+ - (NSUInteger)bufferBytesPerRow {return _rowBytes;}
+ - (id<MTLTexture>)parentTexture {return _parent;}
+@@ -1743,38 +1745,21 @@
+  [self getBytes:bytes bytesPerRow:row bytesPerImage:row*r.size.height fromRegion:r mipmapLevel:level slice:0];
+ }
+ @end
+-// A command can use many independent imports/views of one IOSurface. Their
+-// owners keep the mapping live through this phase. Maintain each exact CPU
+-// range once; no address identity or decision is carried into another phase
+-// or command, and distinct/partially overlapping ranges retain their calls.
+-// iPadOS 27's sys_dcache_flush is a barrier alone (dsb ish; ret): the call did no maintenance, while finding each surface's base address
+-// (IOSurfaceGetBaseAddress maps it into the task the first time) and sorting the ranges cost CPU on every commit and completion. The
+-// kernel keeps imports right without it: read-only ones are mapped coherent, GPU-written ones are cleaned and invalidated when mapped and
+-// unmapped, and write-combined surfaces hold no line at all.
+-#if (defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 270000) || \
+-    (TARGET_OS_OSX && defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 270000)
+-static constexpr bool kSurfaceFlush=false;
+-#else
+-static constexpr bool kSurfaceFlush=true;
+-#endif
+-// Diagnostic: while /private/var/ngpu/debug/no-surface-flush exists when the process starts, no surface is flushed here either.
+-static const bool gSkipSurfaceFlush=access("/private/var/ngpu/debug/no-surface-flush",F_OK)==0;
+-static uint64_t flushSurfaces(NSMutableSet *surfaces) {
+- if(!kSurfaceFlush || !surfaces.count || gSkipSurfaceFlush)return 0;
+- std::vector<std::pair<uintptr_t,size_t>> ranges;
+- ranges.reserve(surfaces.count);
++// Each surface import owns the runtime Block that imported the SID. Views retain
++// the same handle, so synchronize that allocation once in each ownership phase.
++static bool flushSurfaces(NSMutableSet *surfaces,bool invalidate,uint64_t &flushed) {
++ flushed=0;
++ std::set<NmbBuffer *> imports;
+  for(NBTexture *texture in surfaces)if(texture.surface)
+-  ranges.emplace_back(reinterpret_cast<uintptr_t>(IOSurfaceGetBaseAddress(texture.surface)),IOSurfaceGetAllocSize(texture.surface));
+- std::sort(ranges.begin(),ranges.end());
+- const auto last=std::unique(ranges.begin(),ranges.end());
+- gSurfaceFlushDuplicates+=(uint64_t)(ranges.end()-last);
+- uint64_t flushed=0;
+- for(auto it=ranges.begin();it!=last;++it) {
++  if(!imports.insert([texture surfaceImportHandle]).second)gSurfaceFlushDuplicates++;
++ for(NmbBuffer *handle:imports) {
+   const uint64_t began=nowUs();
+-  sys_dcache_flush(reinterpret_cast<void *>(it->first),it->second);
+-  gSurfaceFlushBytes+=it->second;gTimeSurfaceFlush.add(began);flushed+=it->second;
+- }
+- return flushed;
++  const bool ok=invalidate?nmb_buffer_invalidate_host_reads(handle):nmb_buffer_flush_host_writes(handle);
++  if(!ok)return false;
++  const uint64_t bytes=nmb_buffer_length(handle);
++  gSurfaceFlushBytes+=bytes;gTimeSurfaceFlush.add(began);flushed+=bytes;
++ }
++ return true;
+ }
+ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUInteger offset,NSUInteger row,bool surface) {
+  NmbTextureDescriptor descriptor;if(!buffer || !textureDescriptor(d,&descriptor))return nil;
+@@ -2484,7 +2469,7 @@
+ @property(nonatomic) NmbCommandBuffer *handle;
+ @property(nonatomic,strong) NBQueue *queue;
+ @property(atomic,copy) NSString *encodeFailure;
+-@property(atomic) BOOL committed,failedLocally;
++@property(atomic) BOOL committed,failedLocally,cacheFailed,cacheReady;
+ @property(nonatomic) BOOL nativePresentation;
+ @property(atomic) BOOL submitted;   // the runtime has been given the commit (the encoding thread's half of it, -submit)
+ @property(nonatomic) uint64_t committedUs;
+@@ -4716,15 +4701,17 @@
+  if([what rangeOfString:@"MadeBeforeRecovery"].location!=NSNotFound)endRenderServerAfterGpuLoss();
+ }
+ - (MTLCommandBufferStatus)status {
+- if(self.failedLocally)return MTLCommandBufferStatusError;
++ if(self.failedLocally || self.cacheFailed)return MTLCommandBufferStatusError;
+  // The runtime submits on the committing thread: a commit that submits its own last batch runs the scheduled handlers before
+  // nmb_command_buffer_commit returns, and Metal's status reads Scheduled inside them (as its wait returns after them); the frontend's
+  // own `submitted` is only set after the call, so the runtime's status answers once scheduling has been delivered.
+  if(self.committed && !self.submitted && !_schedulingDelivered)return MTLCommandBufferStatusCommitted;
+- return (MTLCommandBufferStatus)nmb_command_buffer_status(_handle);
++ const MTLCommandBufferStatus status=(MTLCommandBufferStatus)nmb_command_buffer_status(_handle);
++ // Runtime retirement precedes its handlers; publish completion after the CPU cache handoff.
++ return status==MTLCommandBufferStatusCompleted && !self.cacheReady?MTLCommandBufferStatusScheduled:status;
+ }
+ - (NSError *)error {
+- if(self.failedLocally)return nbError(self.encodeFailure);
++ if(self.failedLocally || self.cacheFailed)return nbError(self.encodeFailure);
+  if(!self.submitted)return nil;
+  if(self.status!=MTLCommandBufferStatusError)return nil;
+  char text[512]={};nmb_command_buffer_error(_handle,text,sizeof text);
+@@ -5048,10 +5035,10 @@
+  }
+ }
+ // A drawable (RenderBox's CAMetalLayer path) is presented once the GPU has written it: this runtime's scheduling comes before completion.
+-- (void)presentDrawable:(id<MTLDrawable>)drawable {[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable present];}];}
+-- (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)time {[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable presentAtTime:time];}];}
++- (void)presentDrawable:(id<MTLDrawable>)drawable {[self addCompletedHandler:^(id<MTLCommandBuffer>command){if(command.status==MTLCommandBufferStatusCompleted)[drawable present];}];}
++- (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)time {[self addCompletedHandler:^(id<MTLCommandBuffer>command){if(command.status==MTLCommandBufferStatusCompleted)[drawable presentAtTime:time];}];}
+ - (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(CFTimeInterval)duration {
+- [self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable presentAfterMinimumDuration:duration];}];
++ [self addCompletedHandler:^(id<MTLCommandBuffer>command){if(command.status==MTLCommandBufferStatusCompleted)[drawable presentAfterMinimumDuration:duration];}];
+ }
+ - (void)enqueue {
+  if(self.committed){[self refuse:@"enqueue after commit"];return;}
+@@ -5093,7 +5080,13 @@
+  DetailCommandScope commandScope(traceNumber);
+  traceThread(3);
+  frontStage(traceNumber,self.commitIndex,8);
+- const uint64_t flushed=flushSurfaces(_surfaces);
++ uint64_t flushed=0;
++ if(!self.failedLocally && nmb_command_buffer_status(_handle)==MTLCommandBufferStatusCompleted) {
++  if(!flushSurfaces(_surfaces,true,flushed)) {
++   [self refuse:[@"surface invalidate: " stringByAppendingString:lastError()]];
++   self.cacheFailed=YES;gCommitFailures++;
++  } else self.cacheReady=YES;
++ }
+  frontStage(traceNumber,self.commitIndex,9,flushed,(uint32_t)_surfaces.count);
+  if(_dumpAppIndex) {
+   if(self.status==MTLCommandBufferStatusCompleted)for(NSDictionary *read in _dumpPassReads)dumpPrint(_dumpAppIndex,read);
+@@ -5226,7 +5219,9 @@
+  if(!self.encodeFailure) {
+   frontStage(traceNumber,self.commitIndex,4);
+   const uint64_t fsT0=_cpuProf.active?cpuProfNowNs():0;
+-  const uint64_t flushed=flushSurfaces(_surfaces);
++  uint64_t flushed=0;
++  if(!flushSurfaces(_surfaces,false,flushed))
++   [self refuse:[@"surface flush: " stringByAppendingString:lastError()]];
+   if(_cpuProf.active) {
+    _cpuProf.flushSurfacesNs+=(cpuProfNowNs()-fsT0);
+    if(onEncodeQueue()) {
+@@ -5250,6 +5245,8 @@
+    }
+   }
+   frontStage(traceNumber,self.commitIndex,5,flushed,(uint32_t)_surfaces.count);
++ }
++ if(!self.encodeFailure) {
+   if(gLogTextures)dumpSurfacesOnce(_surfaces,_resourceOwners);
+   for(WatchedSource &source:watched){source.hash=hashSource(source.bytes,source.length);gSourcesWatched[source.surface]++;}
+   // Completion owns this reference; the runtime orders the non-owning scheduled callback before it.
+diff --git a/bridge/NativeMetalObjects.h b/bridge/NativeMetalObjects.h
+--- a/bridge/NativeMetalObjects.h
++++ b/bridge/NativeMetalObjects.h
+@@ -175,6 +175,11 @@
+ void nmb_buffer_release(NmbBuffer *);
+ /* The CPU pointer and the GPU address are the buffer's for its life: once either is handed out the buffer is never discarded. */
+ void *nmb_buffer_contents(const NmbBuffer *);
++/* External host allocation ownership: CPU writes have ended before flush/submission;
++ * invalidate only after actual GPU completion, without concurrent CPU dirty writes.
++ * False retains the runtime error in nmb_last_error. */
++bool nmb_buffer_flush_host_writes(const NmbBuffer *);
++bool nmb_buffer_invalidate_host_reads(const NmbBuffer *);
+ uint64_t nmb_buffer_length(const NmbBuffer *);
+ uint64_t nmb_buffer_gpu_address(const NmbBuffer *);
+ /* A command buffer names the resource from the hold until the unhold (its completion, or its release without a commit): the
+diff --git a/bridge/NativeMetalObjects.rs b/bridge/NativeMetalObjects.rs
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -1078,6 +1078,28 @@
+             buffer.0.pin();
+         }
+         Ok(buffer.0.live()?.contents().map_or(std::ptr::null_mut(), |p| p.as_ptr() as *mut c_void))
++    })
++}
++
++/// # Safety
++/// CPU writes have ended and the allocation is owned until GPU submission.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn nmb_buffer_flush_host_writes(buffer: *const NmbBuffer) -> bool {
++    guard(false, || {
++        // SAFETY: the C caller transfers the external host allocation's ownership.
++        unsafe { get(buffer)?.0.live()?.flush_host_writes() }?;
++        Ok(true)
++    })
++}
++
++/// # Safety
++/// GPU access has completed and the CPU holds no concurrent dirty writes.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn nmb_buffer_invalidate_host_reads(buffer: *const NmbBuffer) -> bool {
++    guard(false, || {
++        // SAFETY: the C caller has received the actual runtime GPU completion.
++        unsafe { get(buffer)?.0.live()?.invalidate_host_reads() }?;
++        Ok(true)
+     })
+ }
+ 
+diff --git a/bridge/NativeMetalResources.rs b/bridge/NativeMetalResources.rs
+--- a/bridge/NativeMetalResources.rs
++++ b/bridge/NativeMetalResources.rs
+@@ -355,6 +355,28 @@
+         })
+     }
+ 
++    /// # Safety
++    /// CPU writes have ended and the caller owns this allocation until submission.
++    pub unsafe fn flush_host_writes(&self) -> Result<(), String> {
++        for block in self._blocks.iter() {
++            // SAFETY: the caller transfers the same allocation ownership as this buffer.
++            unsafe { block.flush_host_writes() }
++                .map_err(|e| format!("host write flush: {e:?}"))?;
++        }
++        Ok(())
++    }
++
++    /// # Safety
++    /// GPU access has completed, with no concurrent CPU writes to this allocation.
++    pub unsafe fn invalidate_host_reads(&self) -> Result<(), String> {
++        for block in self._blocks.iter() {
++            // SAFETY: the caller waited for the real completion of this buffer's GPU access.
++            unsafe { block.invalidate_host_reads() }
++                .map_err(|e| format!("host read invalidate: {e:?}"))?;
++        }
++        Ok(())
++    }
++
+     pub fn contents(&self) -> Option<NonNull<u8>> {
+         if self.options.storage_mode() == StorageMode::Private {
+             return None;

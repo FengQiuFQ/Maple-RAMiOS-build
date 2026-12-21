@@ -1,0 +1,87 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -70,6 +70,9 @@
+ 
+ static NmbDevice *gDevice;
+ static std::string gLoaderPath;   // the Turnip library the runtime loaded (its own handle is local to it)
++using BeginSurfaceImport = int (*)(uint32_t, void *, void **, uint64_t *);
++static BeginSurfaceImport gBeginSurfaceImport;
++static void (*gEndSurfaceImport)();
+ static char gPhase1LoaderPath[PATH_MAX]; // immortal POD copy for atexit/background phase1 flushes
+ static id gDeviceObject;
+ static bool (*gFrameTransport)(uint32_t,const void *,uint32_t);
+@@ -1473,8 +1476,14 @@
+  if(!gSurfaceImports)gSurfaceImports=[NSMapTable strongToWeakObjectsMapTable];
+  NBBuffer *buffer=key?[gSurfaceImports objectForKey:key]:nil;
+  if(buffer){if(key)holdImport(value.identity,value.address,value.bytes,buffer,gone);return buffer;}
+- // The surface keeps its CPU mapping (the imported pages) until the import is freed.
+- NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,base,bytes,MTLResourceStorageModeShared,releaseSurface,(void *)CFRetain(surface));
++ // Bind this synchronous host import to the real SID and descriptor-zero allocation.
++ // The runtime may remap an alias; the KMD still imports the original surface descriptor.
++ void *allocationBase=nullptr;
++ uint64_t allocationBytes=0;
++ const int status=gBeginSurfaceImport((uint32_t)value.identity,base,&allocationBase,&allocationBytes);
++ if(status){NBLOG(@"native-metal: surface %u import begin rc=%x",(unsigned)value.identity,(unsigned)status);return nil;}
++ NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,allocationBase,allocationBytes,MTLResourceStorageModeShared,releaseSurface,(void *)CFRetain(surface));
++ gEndSurfaceImport();
+  if(!handle){CFRelease(surface);NBLOG(@"native-metal: surface import refused: %@",lastError());return nil;}
+  // M4.8 P0-B1: register live IOSurfaceGetSeed reader; surface is retained until releaseSurface runs
+  // strictly after m2v unregisters the VkDeviceMemory in free_own().
+@@ -1817,10 +1826,10 @@
+ // A texture over a two-plane surface: the bridge converts two-plane YCbCr planes on GPU from the surface's own layout.
+ static NBTexture *textureOnSurface(NBBuffer *buffer,MTLTextureDescriptor *d,IOSurfaceRef surface,NSUInteger plane,NSUInteger offset,NSUInteger row) {
+  NmbTextureDescriptor descriptor;if(!buffer || !textureDescriptor(d,&descriptor))return nil;
+- const uint64_t base=(uintptr_t)IOSurfaceGetBaseAddress(surface),chroma=(uintptr_t)IOSurfaceGetBaseAddressOfPlane(surface,1);
++ const uint64_t base=(uintptr_t)[(id<MTLBuffer>)buffer contents],chroma=(uintptr_t)IOSurfaceGetBaseAddressOfPlane(surface,1);
+  uint64_t chromaOffset=chroma>=base?chroma-base:0,chromaRow=IOSurfaceGetBytesPerRowOfPlane(surface,1);
+  size_t computed[4];   // myron: a 'b3a8' surface without plane rows
+- if(!chromaRow && b3a8Planes(surface,IOSurfaceGetAllocSize(surface),computed)){chromaOffset=computed[2];chromaRow=computed[3];}
++ if(!chromaRow && b3a8Planes(surface,IOSurfaceGetAllocSize(surface),computed)){chromaOffset=(uintptr_t)IOSurfaceGetBaseAddress(surface)-base+computed[2];chromaRow=computed[3];}
+  // Pass buffer.importedSurface (retained by the buffer's release callback), never the caller's temporary surface handle.
+  const void *seedContext=(const void *)buffer.importedSurface;
+  NmbTexture *handle=nmb_texture_new_on_surface(gDevice,buffer.handle,&descriptor,offset,row,IOSurfaceGetPixelFormat(surface),plane,
+@@ -6335,7 +6344,7 @@
+   uint64_t curMax=gImSurfaceAllocMax.load(std::memory_order_relaxed);
+   while((uint64_t)allocation>curMax && !gImSurfaceAllocMax.compare_exchange_weak(curMax,(uint64_t)allocation,std::memory_order_relaxed)){}
+  }
+- if(!page || (page&(page-1)) || !base || ((uintptr_t)base&(page-1)) || !allocation || allocation>SIZE_MAX-(page-1)){refuseSurface(2,surface,d,plane,(uintptr_t)base,0);return nil;}
++ if(!page || (page&(page-1)) || !base || !allocation || allocation>SIZE_MAX-(page-1)){refuseSurface(2,surface,d,plane,(uintptr_t)base,0);return nil;}
+  uintptr_t start=planes?(uintptr_t)IOSurfaceGetBaseAddressOfPlane(surface,plane):(uintptr_t)base;
+  size_t row=planes?IOSurfaceGetBytesPerRowOfPlane(surface,plane):IOSurfaceGetBytesPerRow(surface);
+  size_t computed[4];   // myron: a 'b3a8' surface without plane rows
+@@ -6343,9 +6352,11 @@
+  if(start<(uintptr_t)base || start-(uintptr_t)base>=allocation || !row){refuseSurface(3,surface,d,plane,start-(uintptr_t)base,row);return nil;}
+  const size_t bytes=(allocation+page-1)&~(page-1);
+  NBBuffer *buffer=surfaceBuffer(surface,base,bytes);if(!buffer){refuseSurface(4,surface,d,plane,start-(uintptr_t)base,row);return nil;}
+- NBTexture *texture=planes>=2?textureOnSurface(buffer,d,surface,plane,start-(uintptr_t)base,row):textureOnBuffer(buffer,d,start-(uintptr_t)base,row,true);
+- if(!texture){refuseSurface(5,surface,d,plane,start-(uintptr_t)base,row);return nil;}
+- if(gLogTextures)logTexture("iosurface",d,surface,plane,base,start-(uintptr_t)base,row,texture!=nil);
++ const uintptr_t allocationBase=(uintptr_t)[(id<MTLBuffer>)buffer contents];
++ const size_t offset=start-allocationBase;
++ NBTexture *texture=planes>=2?textureOnSurface(buffer,d,surface,plane,offset,row):textureOnBuffer(buffer,d,offset,row,true);
++ if(!texture){refuseSurface(5,surface,d,plane,offset,row);return nil;}
++ if(gLogTextures)logTexture("iosurface",d,surface,plane,(const void *)allocationBase,offset,row,texture!=nil);
+  if(gPhase1) {
+   const MTLTextureUsage u=d.usage;
+   if(u & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite | MTLTextureUsageShaderAtomic))
+@@ -6992,6 +7003,8 @@
+  if(!gDevice){NBLOG(@"native-metal: device refused: %s",nmb_last_error());return nil;}
+  if(loader) {
+   if(void *h=dlopen(loader,RTLD_NOW|RTLD_NOLOAD)) {
++   gBeginSurfaceImport=(BeginSurfaceImport)dlsym(h,"annibale_drm_begin_surface_import");
++   gEndSurfaceImport=(void (*)())dlsym(h,"annibale_drm_end_surface_import");
+    auto supportsManifest=(uint32_t (*)(void))dlsym(h,"tu_darwin_supports_submit_manifest");
+    if(supportsManifest && supportsManifest()!=0) nmb_device_set_darwin_submit_manifest(gDevice,true);
+    auto setDontCare=(void (*)(void *,uint32_t,bool,bool))dlsym(h,"tu_darwin_set_renderpass_store_dontcare");
+@@ -7005,6 +7018,10 @@
+    }
+    dlclose(h);
+   }
++ }
++ if(!gBeginSurfaceImport || !gEndSurfaceImport) {
++  NBLOG(@"native-metal: Turnip lacks the PLQ110 SID import interface");
++  nmb_device_release(gDevice);gDevice=nullptr;return nil;
+  }
+  watchImportPressure();
+  logFlowCounts();

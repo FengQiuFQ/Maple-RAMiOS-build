@@ -1,0 +1,41 @@
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -4,8 +4,8 @@
+ // process, under that process's sandbox, and then returns nil. No device is registered, so the original software rendering keeps running unchanged.
+ // Published (the image carries the file NativeAdrenoMetal.publish beside the bundle): backboardd, the one process that owns the GPU, returns the native
+ // Metal frontend's device (the metal2vulkan runtime on Turnip, on the Adreno 740), which the original discovery registers; the CARenderServer then
+-// renders the system UI through it, and the display driver's frames are written to the scanout by the GPU (GpuScanoutClient.h). Another process
+-// gets its own native device too (its own driver connection, GPU address space and shader cache), as every process does with Apple's
++// renders the system UI into its original IOSurfaces. On PLQ110 the existing CA/IOMFB path owns display submission after GPU completion.
++// Another process gets its own native device too (its own driver connection, GPU address space and shader cache), as every process does with Apple's
+ // own GPU plugin.
+ #import <Foundation/Foundation.h>
+ #include <string>
+@@ -745,8 +745,7 @@
+             return nil;
+         }
+         gpu->mark(0x6802);
+-        // The display hand-off client on its own thread: it only serves, not the discovery.
+-        pthread_t scanout;
++        // PLQ110 keeps the existing CA/IOMFB display owner; the frontend completes real GPU work before its CA callbacks.
+         pthread_attr_t attributes;
+         pthread_attr_init(&attributes);
+         pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+@@ -778,16 +777,6 @@
+             pthread_t telemetry;
+             pthread_create(&telemetry, &attributes, streamTelemetry, gpu);
+         }
+-        pthread_create(&scanout, &attributes, [](void *arg) -> void * {
+-            Gpu *g = static_cast<Gpu *>(arg);
+-            sleep(3);
+-            @try {
+-                bridgephase::serveScanout(*g, device);
+-            } @catch (NSException *exception) {
+-                g->mark(0x68f3);
+-            }
+-            return nullptr;
+-        }, gpu);
+         // The cache directory's export to the UFS log only when NativeAdrenoMetal.cacheexport sits beside the bundle: Data persists across
+         // boots now, so the caches no longer need the trip through the host, and once priming has filled the directory, every rescan and
+         // export competed with the render server (int-245: the scanning thread at 45% CPU, the sending one at 48%, frames twice as slow).

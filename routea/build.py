@@ -118,6 +118,11 @@ def build(mesa, work, artifact, identity):
     for name in ("vk_icdGetInstanceProcAddr", "annibale_drm_begin_surface_import",
                  "annibale_drm_end_surface_import"):
         assert " T _" + name in exports, "missing the paired frontend interface: " + name
+    (artifact / "turnip-symbols.txt").write_text(read(["nm", "-m", library]) + "\n")
+    with (artifact / "entrypoint-references.txt").open("w") as references:
+        for obj in sorted(out.rglob("*entrypoints*.o")):
+            references.write(str(obj.relative_to(out)) + "\n")
+            references.write(read(["nm", "-m", obj]) + "\n")
     target = artifact / library.name
     shutil.copyfile(library, target)
     build_record = {

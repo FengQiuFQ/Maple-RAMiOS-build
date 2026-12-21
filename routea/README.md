@@ -1,4 +1,4 @@
-# A830 Turnip for iOS 18
+# A830 Route A for iOS 18
 
 This job builds Mesa's MSM KMD with the public Annibale user DRM bridge for
 `arm64e-apple-ios18.0`. It takes no firmware, device identifiers, system images,
@@ -35,3 +35,24 @@ The output is a Turnip library and its build record. A built library is not a
 qualified Metal plugin, deployed system component or hardware rendering result.
 IOSurface import, the Metal frontend, deployment and actual GPU completion must
 be paired and verified separately before enabling the full path.
+
+The dependent `bundle` job uses the public source revisions pinned in `bundle.py`
+and the Turnip artifact from the same workflow run. It compiles the production
+frontend objects before the Rust archive, preserves the arm64e/PAC build steps,
+and packages the complete bundle, publish marker, signature hashes and build
+record. The runtime patch follows the original fifteen public translator patches.
+It admits the real noncoherent host-memory type and implements explicit mapped
+memory flush/invalidate; the KMD also maintains the original IOSurface client
+alias. Frontend completion is published only after the actual GPU completion
+and successful cache handoff. No hardware coherency capability is invented.
+
+```sh
+python3 -B routea/bundle.py \
+  --turnip routea-out/libvulkan_freedreno.dylib \
+  --turnip-record routea-out/turnip-build.json --out bundle-out
+```
+
+The bundle job does not install a LaunchDaemon or change a signature or mount
+authorization policy. Deployment through the system's accepted interface and
+same-build hardware rendering remain separate qualification steps. Intermediate
+shared-event reads are not covered by the command-completion cache handoff.

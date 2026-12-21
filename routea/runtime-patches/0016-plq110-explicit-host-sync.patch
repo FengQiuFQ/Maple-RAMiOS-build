@@ -1,0 +1,255 @@
+diff --git a/crates/metal2vulkan-runtime/src/import.rs b/crates/metal2vulkan-runtime/src/import.rs
+--- a/crates/metal2vulkan-runtime/src/import.rs
++++ b/crates/metal2vulkan-runtime/src/import.rs
+@@ -10,8 +10,9 @@
+ //! and only where that type is host-visible and host-coherent: on NVIDIA's Linux driver
+ //! (620.70.06) one failed dma-buf import into a later type broke every later allocation of that
+ //! type, the Shared type among them, so the rule attempts nothing it is not sure of. Host memory
+-//! is imported into the first type the pointer's query offers that is host-visible and
+-//! host-coherent.
++//! is imported into the first host-visible type the pointer's query offers. Non-coherent
++//! host imports expose a Vulkan mapping and explicit cache
++//! maintenance through `Block::flush_host_writes` and `Block::invalidate_host_reads`.
+ 
+ use crate::block::Block;
+ #[cfg(unix)]
+@@ -70,6 +71,8 @@
+     /// ([`binds_dma_bufs`]) and its granule holds ([`Sparse::new`]).
+     #[cfg(unix)]
+     pub(crate) sparse: Option<Sparse>,
++    /// The host-visible memory types offered to host-pointer imports, one bit each.
++    pub(crate) visible: u32,
+     /// The host-visible and host-coherent memory types, one bit each.
+     pub(crate) coherent: u32,
+ }
+@@ -123,6 +126,13 @@
+             && enabled(ash::ext::external_memory_dma_buf::NAME)
+             && importable(ImportHandle::DmaBuf))
+         .then(|| ash::khr::external_memory_fd::Device::new(instance, device));
++        let visible = (0u32..)
++            .zip(memory.memory_types_as_slice())
++            .filter(|(_, kind)| {
++                kind.property_flags
++                    .contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
++            })
++            .fold(0, |bits, (index, _)| bits | 1 << index);
+         let coherent = (0u32..)
+             .zip(memory.memory_types_as_slice())
+             .filter(|(_, kind)| kind.property_flags.contains(COHERENT))
+@@ -133,6 +143,7 @@
+             dma_buf,
+             #[cfg(unix)]
+             sparse: None,
++            visible,
+             coherent,
+         }
+     }
+@@ -407,7 +418,7 @@
+     needs.memory_requirements
+ }
+ 
+-/// The flags both rules ask of an import's memory type.
++/// The flags the dma-buf rule asks of an import's memory type.
+ const COHERENT: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
+     vk::MemoryPropertyFlags::HOST_VISIBLE.as_raw()
+         | vk::MemoryPropertyFlags::HOST_COHERENT.as_raw(),
+@@ -422,9 +433,9 @@
+ }
+ 
+ /// The host-memory rule: the first type the pointer's query `offered` that the buffer's
+-/// requirements `listed` and that is one of the `coherent` types.
+-pub(crate) fn host_type(offered: u32, listed: u32, coherent: u32) -> Option<u32> {
+-    let bits = offered & listed & coherent;
++/// requirements `listed` and that is one of the host-`visible` types.
++pub(crate) fn host_type(offered: u32, listed: u32, visible: u32) -> Option<u32> {
++    let bits = offered & listed & visible;
+     (bits != 0).then(|| bits.trailing_zeros())
+ }
+ 
+@@ -760,10 +771,11 @@
+     /// `newBufferWithBytesNoCopy:length:options:deallocator:`'s memory, from host memory: a block
+     /// over the `len` bytes at `pointer`, for the consumer to place buffers in
+     /// ([`Device::new_buffer`]) as in a block it took. Shared, as Metal's no-copy buffers are:
+-    /// its `contents` is `pointer`, and its zero mark is 0.
++    /// its zero mark is 0. With a coherent memory type its `contents` is `pointer`; with a
++    /// non-coherent type it is the mapping returned by `vkMapMemory`.
+     ///
+     /// It imports into the first memory type the pointer's query
+-    /// (`vkGetMemoryHostPointerPropertiesEXT`) offers that is host-visible and host-coherent and
++    /// (`vkGetMemoryHostPointerPropertiesEXT`) offers that is host-visible and
+     /// that the buffer's memory requirements list, and returns the block with the index of that
+     /// type. Every refusal comes before any allocation is attempted, with nothing imported. A
+     /// driver may refuse memory of some kinds at the import itself (RADV, Mesa 26.2, refused the
+@@ -777,6 +789,13 @@
+     /// `VK_ERROR_OUT_OF_DEVICE_MEMORY` in each type its query offers, and the process's later
+     /// allocations fail too: a device-local one after either refusal, and a host-cached one after
+     /// the refusal in the host-cached type.
++    ///
++    /// Non-coherent imports require explicit CPU/GPU ownership transfers: after host writes,
++    /// call [`Block::flush_host_writes`] before submission; after the GPU has really completed,
++    /// call [`Block::invalidate_host_reads`] before reading. These calls cover accesses through
++    /// the returned Vulkan mapping. Access through the original `pointer` or another alias
++    /// additionally needs the platform's external-memory cache synchronization. Importing
++    /// pages does not supply that platform contract.
+     ///
+     /// The block lives, and `release` runs, as for `Device::import_dma_buf` (Unix): `release`,
+     /// Metal's deallocator, runs once the memory is freed, and from then the pages are the
+@@ -870,7 +889,7 @@
+         .map_err(Error::vulkan("vkGetMemoryHostPointerPropertiesEXT"))?;
+         let needs = memory::import_requirements(core, len, handle.vk());
+         let offered = properties.memory_type_bits;
+-        let index = host_type(offered, needs.memory_type_bits, core.imports.coherent).ok_or(
++        let index = host_type(offered, needs.memory_type_bits, core.imports.visible).ok_or(
+             Error::Limit(Limit::ImportType {
+                 handle,
+                 offered,
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -402,6 +402,23 @@
+     /// [`base`](Self::base) plus its offset in the block.
+     pub(crate) fn device_memory(&self) -> vk::DeviceMemory {
+         self.memory
++    }
++
++    /// The whole, explicitly mapped allocation of a non-coherent host import. An import owns
++    /// the allocation, so offset zero and WHOLE_SIZE meet every nonCoherentAtomSize alignment.
++    pub(crate) fn host_cache_range(&self, core: &Core) -> Option<vk::MappedMemoryRange<'static>> {
++        match self.own {
++            Some(Own::Import {
++                handle: crate::ImportHandle::HostMemory,
++                memory_type,
++            }) if core.imports.coherent & (1 << memory_type) == 0 => Some(
++                vk::MappedMemoryRange::default()
++                    .memory(self.memory)
++                    .offset(0)
++                    .size(vk::WHOLE_SIZE),
++            ),
++            _ => None,
++        }
+     }
+ 
+     /// The offset of the block's first byte in its allocation.
+@@ -2357,6 +2374,29 @@
+         core.counters.fall(Gauge::Blocks);
+         ImportFailed::After(error)
+     };
++    // Imported host pointers are not Vulkan-mapped memory until vkMapMemory succeeds.
++    // Keep that mapping through vkFreeMemory and expose it to runtime CPU accesses; cache
++    // operations on the original imported pointer remain the platform owner's responsibility.
++    let mapping = match own {
++        Own::Import {
++            handle: crate::ImportHandle::HostMemory,
++            memory_type,
++        } if core.imports.coherent & (1 << memory_type) == 0 => {
++            // SAFETY: the imported type is HOST_VISIBLE and this allocation is not mapped.
++            let pointer = unsafe {
++                device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
++            }
++            .map_err(|result| {
++                undo(Error::Vulkan {
++                    call: "vkMapMemory",
++                    result,
++                })
++            })?;
++            // SAFETY: a successful vkMapMemory returns a valid host pointer.
++            (!read_only).then(|| Mapping::new(unsafe { NonNull::new_unchecked(pointer.cast()) }))
++        }
++        _ => mapping,
++    };
+     // SAFETY: the memory is of a type the buffer can use, and at least its size
+     // ([`crate::import`] checks both), and no other buffer is bound to it.
+     if let Err(result) = unsafe { device.bind_buffer_memory(buffer, memory, 0) } {
+diff --git a/crates/metal2vulkan-runtime/src/block.rs b/crates/metal2vulkan-runtime/src/block.rs
+--- a/crates/metal2vulkan-runtime/src/block.rs
++++ b/crates/metal2vulkan-runtime/src/block.rs
+@@ -54,6 +54,52 @@
+         Block { claim }
+     }
+ 
++    /// No direct Metal counterpart: makes host writes through the Vulkan mapping of a
++    /// non-coherent no-copy block available before its next GPU submission. Coherent host
++    /// imports and other blocks need no explicit cache operation here.
++    ///
++    /// Err: [`Error::Quiesced`] after teardown took the block; [`Error::Vulkan`] with the
++    /// original `vkFlushMappedMemoryRanges` result. This call neither submits nor waits.
++    ///
++    /// # Safety
++    ///
++    /// Host writes through the block's `contents` have ended. The caller owns CPU/GPU access
++    /// to the whole imported allocation until this returns; no device work or other alias
++    /// accesses it concurrently. The original import pointer and other aliases also require
++    /// their platform's external-memory cache synchronization.
++    pub unsafe fn flush_host_writes(&self) -> Result<(), Error> {
++        let (core, block) = self.held()?;
++        let Some(range) = block.memory.host_cache_range(&core) else {
++            return Ok(());
++        };
++        // SAFETY: import mapped this whole allocation; the caller owns its access.
++        unsafe { core.device.flush_mapped_memory_ranges(&[range]) }
++            .map_err(Error::vulkan("vkFlushMappedMemoryRanges"))
++    }
++
++    /// No direct Metal counterpart: makes completed GPU writes visible to host reads through
++    /// the Vulkan mapping of a non-coherent no-copy block. Coherent host imports and other
++    /// blocks need no explicit cache operation here.
++    ///
++    /// Err: [`Error::Quiesced`] after teardown took the block; [`Error::Vulkan`] with the
++    /// original `vkInvalidateMappedMemoryRanges` result. This call does not wait for the GPU.
++    ///
++    /// # Safety
++    ///
++    /// A real GPU completion wait covering every write to the whole imported allocation has
++    /// succeeded. The caller owns CPU/GPU access until this returns, and no unflushed host
++    /// writes remain. The original import pointer and other aliases additionally require
++    /// their platform's external-memory cache synchronization.
++    pub unsafe fn invalidate_host_reads(&self) -> Result<(), Error> {
++        let (core, block) = self.held()?;
++        let Some(range) = block.memory.host_cache_range(&core) else {
++            return Ok(());
++        };
++        // SAFETY: import mapped this whole allocation; the caller waited and owns its access.
++        unsafe { core.device.invalidate_mapped_memory_ranges(&[range]) }
++            .map_err(Error::vulkan("vkInvalidateMappedMemoryRanges"))
++    }
++
+     /// Whether the block is of `core`'s device.
+     pub(crate) fn is_of(&self, core: &Arc<Core>) -> bool {
+         Weak::as_ptr(&self.claim.core) == Arc::as_ptr(core)
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -534,13 +534,22 @@
+ - `Device::import_host_memory(pointer, len, release)` (unsafe) imports host memory by its address
+   (`VK_EXT_external_memory_host`), at a multiple of the device's
+   `minImportedHostPointerAlignment`, into the first memory type the pointer's query offers that is
+-  host-visible and host-coherent and that the buffer's requirements list. The block's `contents`
+-  is the pointer. The pages are pinnable host memory: anonymous memory, or a mapping of a file (a
++  host-visible and that the buffer's requirements list. For a coherent type the block's
++  `contents` is the pointer; for a non-coherent type it is a `vkMapMemory` mapping. The pages are
++  pinnable host memory: anonymous memory, or a mapping of a file (a
+   memfd's among them). Pages the consumer maps through a dma-buf's fd go through `import_dma_buf`
+   instead. On NVIDIA's Linux driver (620.70.06, an RTX 3090), a pointer into a mapping of a
+   udmabuf is refused with `VK_ERROR_OUT_OF_DEVICE_MEMORY` in each type its query offers, and the
+   process's later allocations fail too: a device-local one after either refusal, and a host-cached
+   one after the refusal in the host-cached type.
++  A non-coherent import needs explicit CPU/GPU ownership transfers. The consumer calls the
++  unsafe `Block::flush_host_writes` after host writes end and before submission, and
++  `Block::invalidate_host_reads` after a real GPU completion wait and before host reads. Both
++  cover the whole imported allocation; the consumer owns its access during maintenance. They
++  return the original Vulkan error, without submitting or waiting. These calls cover the
++  Vulkan mapping. Access through the original import pointer or another alias also needs the
++  platform's external-memory cache synchronization. Command completion and a shared-event
++  notification do not perform either call automatically.
+ - `Device::import_dma_buf(fd, len, release)` (unix) imports a dma-buf
+   (`VK_EXT_external_memory_dma_buf`) only into the first memory type the fd's query offers, and
+   only where that type is host-visible and host-coherent and the buffer's requirements list it;
+@@ -592,7 +601,7 @@
+ The two rules differ because a failed dma-buf import is not harmless: on NVIDIA's Linux driver
+ (620.70.06, an RTX 3090) one failed dma-buf import into a later type the query offered broke every
+ later allocation of that type, the Shared type among them, so the dma-buf rule attempts nothing it
+-is not sure of. The host-memory rule takes the first host-visible, host-coherent type offered:
++is not sure of. The host-memory rule takes the first host-visible type offered:
+ where RADV (Mesa 26.2, an RX 7900 XTX) refused the pages of a shared mapping of a memfd at the
+ import, its Shared allocations and a dma-buf import still worked after it. A device that does not
+ list a handle's extensions, or whose buffers do not import it, refuses that call with

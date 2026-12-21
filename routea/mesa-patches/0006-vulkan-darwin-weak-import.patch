@@ -1,0 +1,33 @@
+--- a/src/vulkan/util/vk_entrypoints_gen.py
++++ b/src/vulkan/util/vk_entrypoints_gen.py
+@@ -59,7 +59,9 @@
+  * On MSVC, weak symbols are not well supported, so we use the functionally
+  * equivalent /alternatename.
+  */
+-#if !defined(_MSC_VER) && defined(VK_ENTRY_USE_WEAK)
++#if defined(__APPLE__) && defined(VK_ENTRY_USE_WEAK)
++#define VK_ENTRY_WEAK __attribute__ ((weak_import))
++#elif !defined(_MSC_VER) && defined(VK_ENTRY_USE_WEAK)
+ #define VK_ENTRY_WEAK __attribute__ ((weak))
+ #else
+ #define VK_ENTRY_WEAK
+@@ -70,7 +72,9 @@
+  * Windows uses hidden visibility by default (requiring dllexport for public
+  * symbols), so we don't need to deal with visibility there.
+  */
+-#ifndef _WIN32
++#if defined(__APPLE__) && defined(VK_ENTRY_USE_WEAK)
++#define VK_ENTRY_HIDDEN
++#elif !defined(_WIN32)
+ #define VK_ENTRY_HIDDEN __attribute__ ((visibility("hidden")))
+ #else
+ #define VK_ENTRY_HIDDEN
+@@ -189,7 +193,7 @@
+     % if entrypoints == device_entrypoints:
+       % for v in tmpl_variants:
+     extern template
+-    VKAPI_ATTR __attribute__ ((weak)) ${e.return_type} VKAPI_CALL ${tmpl_prefix}_${e.name}${v}(${e.decl_params()});
++    VKAPI_ATTR VK_ENTRY_WEAK ${e.return_type} VKAPI_CALL ${tmpl_prefix}_${e.name}${v}(${e.decl_params()});
+       % endfor
+     % endif
+ #endif
