@@ -1,10 +1,37 @@
 name: A830 iOS 18 Route A graphics
 on:
   workflow_dispatch:
+    inputs:
+      probe_only:
+        description: Compile only the standalone IOSurface/SharedEvent acceptance executable
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
+  cache-probe:
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile the normal Metal IOSurface and mid-command SharedEvent check
+        run: python3 -B routea/probe.py --out probe-out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ace6-a830-iosurface-event-probe
+          path: |
+            probe-out/*.json
+            probe-out/*.log
+            probe-out/*.zip
+          if-no-files-found: error
+          retention-days: 7
   turnip:
+    if: ${{ !inputs.probe_only }}
     runs-on: macos-15
     timeout-minutes: 60
     env:

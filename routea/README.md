@@ -1,5 +1,15 @@
 # A830 Route A for iOS 18
 
+The same workflow also compiles `routea-iosurface-event-probe`, a separately
+invoked normal Metal API check. Its `probe_only` input compiles just that check
+without rebuilding Turnip or the bundle. The executable uses
+`MTLCreateSystemDefaultDevice`, a 1272 x 2800 BGRA IOSurface, and a GPU signal /
+host release in the middle of a command buffer. It checks original-alias CPU
+reads of a GPU clear, then GPU reads of CPU writes, before whole-buffer
+completion. It returns a JSON receipt and a nonzero exit status on failure.
+The build never installs or runs it. It is a separate artifact and does not
+add members to the six-file component installation.
+
 This job builds Mesa's MSM KMD with the public Annibale user DRM bridge for
 `arm64e-apple-ios18.0`. It takes no firmware, device identifiers, system images,
 device logs or private source as input. `build.py` records every source revision,
