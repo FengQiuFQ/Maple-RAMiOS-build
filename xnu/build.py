@@ -283,7 +283,7 @@ def build():
     # pulling in any other development option.
     replace(machine_config, "#  FILESYS_RELEASE= [ FILESYS_BASE ]",
             "#  FILESYS_RELEASE= [ FILESYS_BASE config_union_mounts ]")
-    if sys.argv[1:] in (["tc-second-static"], ["bindfs-tc-r2"], ["r73-foundation-r2"]):
+    if sys.argv[1:] in (["tc-second-static"], ["bindfs-tc-r2"], ["r73-foundation-r2"], ["r73-complete-r3"]):
         replace(machine_config,
                 "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root ]",
                 "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root second_static_trust_cache ]")
@@ -1120,7 +1120,7 @@ def build():
         mp_c = XNU / "security/mac_process.c"
         patch_one(mp_c,
             '#include <sys/spawn.h>\n',
-            '#include <sys/spawn.h>\n#include <sys/codesign.h>\n#include <sys/mount.h>\n#include <sys/ubc.h>\n#include <pexpert/pexpert.h>\n',
+            '#include <sys/spawn.h>\n#include <sys/codesign.h>\n#include <sys/mount.h>\n#include <sys/mount_internal.h>\n#include <sys/ubc.h>\n#include <sys/ubc_internal.h>\n#include <pexpert/pexpert.h>\n',
             "mp hdr")
         mp_helpers = (
             '\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
@@ -1340,7 +1340,11 @@ def build():
             cargs = [*common, "SRCROOT=" + str(XNU), "CURRENT_KERNEL_CONFIG=" + CONFIG,
                      "CURRENT_ARCH_CONFIG=ARM64", "CURRENT_MACHINE_CONFIG=PLQ110_SMP",
                      "SOURCE=" + str(XNU / component) + "/", "TARGET=" + str(kernel_obj / component) + "/",
-                     "OBJPATH=" + str(kernel_obj), "RELATIVE_SOURCE_PATH=" + component + "/"]
+                     "OBJPATH=" + str(kernel_obj), "RELATIVE_SOURCE_PATH=./" + component]
+            if component == "osfmk":
+                run(["make", "build_all_recurse_into_device", "build_all_recurse_into_mach",
+                     "build_all_recurse_into_UserNotification", *cargs],
+                    cwd=directory, env=env, log="osfmk-mig.log")
             for target_obj, out_name in objs:
                 stem = out_name[:-2]
                 run(["make", target_obj, *cargs], cwd=directory, env=env, log=stem + ".log")
