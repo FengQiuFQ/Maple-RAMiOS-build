@@ -102,7 +102,7 @@ diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
 -        // were read after the write). The mirroring option is held off the same two ways (bool option 156 at _ca_debug_options
 -        // 0x1e702116c + 156; init_debug stores value != 0).
 +#if defined(__arm64e__) && !TARGET_OS_OSX
-+        if (!d74qc::configure(bootArgSet("fb-bgra=1"))) return nil;
++        if (!d74qc::configure()) return nil;
 +#elif defined(__arm64e__)
          setenv("CA_DISPLAY_EDR_HEADROOM", "1", 1);
          setenv("CA_FP16_MIN_HEADROOM", "1e30", 1);

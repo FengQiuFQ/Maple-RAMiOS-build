@@ -44,6 +44,12 @@ qualified Metal plugin, deployed system component or hardware rendering result.
 IOSurface import, the Metal frontend, deployment and actual GPU completion must
 be paired and verified separately before enabling the full path.
 
+The PLQ110 client recipe carries the fixed Ace6T-compatible iOS 18 pipeline
+library function lookup, de-duplicates AIR definitions in stitching request 14,
+and dispatches the seven callback-form pipeline creation APIs through two serial
+compile lanes. Completion callbacks run on the existing user-initiated GCD
+executor. Synchronous APIs and the original display owner are unchanged.
+
 The dependent `bundle` job uses the public source revisions pinned in `bundle.py`
 and the Turnip artifact from the same workflow run. It compiles the production
 frontend objects before the Rust archive, preserves the arm64e/PAC build steps,

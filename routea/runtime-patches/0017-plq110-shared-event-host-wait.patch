@@ -1,0 +1,149 @@
+diff --git a/crates/metal2vulkan-runtime/src/event.rs b/crates/metal2vulkan-runtime/src/event.rs
+--- a/crates/metal2vulkan-runtime/src/event.rs
++++ b/crates/metal2vulkan-runtime/src/event.rs
+@@ -1,6 +1,7 @@
+ //! Events: Metal's event values carried by timeline semaphores, and the host floor of a shared
+ //! event.
+ 
++use crate::command::DeviceLoss;
+ use crate::counters::Gauge;
+ use crate::device::{lock, Core, Device};
+ use crate::error::Error;
+@@ -48,7 +49,7 @@
+     pub(crate) submitted: u64,
+     /// The highest value the host set.
+     pub(crate) floor: u64,
+-    /// The highest semaphore value the completion thread has seen.
++    /// The highest semaphore value the completion thread has confirmed with a host wait.
+     observed: u64,
+     /// Values of submitted signals the completion thread has not yet seen, lowest first.
+     pub(crate) pending: VecDeque<u64>,
+@@ -132,13 +133,22 @@
+ }
+ 
+ impl SharedEvent {
+-    /// `signaledValue`: the higher of the semaphore's value and the host's floor.
++    /// `signaledValue`: the higher of a host-waited semaphore value and the host's floor.
+     pub fn signaled_value(&self) -> u64 {
+         let inner = &self.event.inner;
+-        let state = lock(&inner.state);
+-        let floor = state.observed.max(state.floor);
++        let floor = {
++            let state = lock(&inner.state);
++            state.observed.max(state.floor)
++        };
+         // A lost device answers with what was seen before the loss.
+-        inner.counter().map_or(floor, |counter| counter.max(floor))
++        match inner.counter() {
++            Ok(Some(counter)) => counter.max(floor),
++            Ok(None) => floor,
++            Err(loss) => {
++                self.event.device.report_loss(loss);
++                floor
++            }
++        }
+     }
+ 
+     /// `setSignaledValue:`: raises the host's floor to `value`; a value not above it changes
+@@ -171,7 +181,8 @@
+     /// Err: [`Refusal::InScheduledHandler`](crate::Refusal::InScheduledHandler) in a scheduled
+     /// handler; [`Refusal::WaitOnOwnThread`](crate::Refusal::WaitOnOwnThread) in a completed
+     /// handler or a listener of its device for a value not yet reached, whatever `timeout`: no
+-    /// false there, since that thread observes the value.
++    /// false there, since that thread observes the value; [`Error::Vulkan`] with the original
++    /// failed counter read or host wait's result.
+     pub fn wait_until_signaled_value(&self, value: u64, timeout: Duration) -> Result<bool, Error> {
+         crate::command::not_in_scheduled_handler()?;
+         let inner = &self.event.inner;
+@@ -179,13 +190,18 @@
+         let deadline = Instant::now().checked_add(timeout);
+         let mut state = lock(&inner.state);
+         loop {
+-            if state.floor.max(state.observed) >= value
+-                || inner.counter().is_ok_and(|counter| counter >= value)
+-            {
++            if state.floor.max(state.observed) >= value {
+                 return Ok(true);
+             }
+             if state.lost {
+                 return Ok(false);
++            }
++            let counter = inner.counter().map_err(|loss| Error::Vulkan {
++                call: loss.call,
++                result: loss.result,
++            })?;
++            if counter.is_some_and(|counter| counter >= value) {
++                return Ok(true);
+             }
+             if own {
+                 return Err(Error::Refused(crate::Refusal::WaitOnOwnThread));
+@@ -249,16 +265,20 @@
+         Arc::ptr_eq(&self.core, core)
+     }
+ 
+-    /// The semaphore's value now.
+-    pub(crate) fn counter(&self) -> Result<u64, Error> {
++    /// The semaphore value confirmed by a host wait, which orders the GPU's writes before host
++    /// access. A counter read alone supplies no such order. None when a zero-timeout wait has
++    /// not reached the value the counter read; no GPU value is published then.
++    pub(crate) fn counter(&self) -> Result<Option<u64>, DeviceLoss> {
+         // SAFETY: the semaphore is a timeline semaphore of the device, live while `self` is.
+-        unsafe { self.core.device.get_semaphore_counter_value(self.semaphore) }
+-            .map_err(Error::vulkan("vkGetSemaphoreCounterValue"))
+-    }
+-
+-    /// On the completion thread: takes in the semaphore's value (`counter`, where read), wakes the
+-    /// host waits it meets, and takes out the listeners the event's value now reaches, with that
+-    /// value. Returns whether signals are still pending.
++        let counter = unsafe { self.core.device.get_semaphore_counter_value(self.semaphore) }
++            .map_err(DeviceLoss::of("vkGetSemaphoreCounterValue"))?;
++        crate::complete::reached_by_wait(&self.core.device, self.semaphore, counter)
++            .map(|reached| reached.then_some(counter))
++    }
++
++    /// On the completion thread: takes in a host-waited semaphore value (`counter`, where
++    /// acquired), wakes the host waits it meets, and takes out the listeners the event's value
++    /// now reaches, with that value. Returns whether signals are still pending.
+     pub(crate) fn observe(&self, counter: Option<u64>, fire: &mut Vec<(Listener, u64)>) -> bool {
+         let mut state = lock(&self.state);
+         if let Some(counter) = counter.filter(|&counter| counter > state.observed) {
+diff --git a/crates/metal2vulkan-runtime/src/complete.rs b/crates/metal2vulkan-runtime/src/complete.rs
+--- a/crates/metal2vulkan-runtime/src/complete.rs
++++ b/crates/metal2vulkan-runtime/src/complete.rs
+@@ -664,9 +664,17 @@
+                 }
+             }
+             let mut index = 0;
+-            while index < state.watched.len() {
++            while !state.lost && index < state.watched.len() {
+                 let event = &state.watched[index];
+-                if event.observe(event.counter().ok(), &mut fire) {
++                let counter = match event.counter() {
++                    Ok(counter) => counter,
++                    Err(loss) => {
++                        state.lost = true;
++                        newly_lost = Some(loss);
++                        break;
++                    }
++                };
++                if event.observe(counter, &mut fire) {
+                     index += 1;
+                 } else {
+                     state.watched.swap_remove(index);
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -2239,7 +2239,12 @@
+   submitted, earlier on the one `VkQueue`, whose segment's end barrier orders the waiter's commands
+   after the signaller's. A GPU signal not above the highest value submitted or set is left out, so
+   the semaphore only rises and never races a host set.
+-  `signaled_value` is the higher of the semaphore and the floor. `notify_listener` runs its
++  `signaled_value` is the higher of a host-waited semaphore value and the floor. A successful
++  zero-timeout `vkWaitSemaphores` confirms each GPU value before a value query, host wait or
++  listener publishes it: a counter read alone does not order the GPU's writes before host
++  accesses. This acquire does not perform non-coherent host-import cache maintenance; that
++  still requires the consumer's allocation ownership and explicit Block synchronization.
++  `notify_listener` runs its
+   listener on the completion thread when the value is reached, at a signal in the middle of a
+   command buffer as well as at its end; `wait_until_signaled_value` wakes then too.
+ - `Fence` is `MTLFence`, and `update_fence` and `wait_for_fence` on compute and blit encoders are

@@ -2,8 +2,6 @@
 #pragma once
 #include <dlfcn.h>
 #include <mach-o/loader.h>
-#include <mach/mach.h>
-#include <libkern/OSCacheControl.h>
 #include <os/log.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -16,8 +14,6 @@ namespace d74qc {
 // QuartzCore LC_UUID, not the enclosing dyld shared-cache UUID.
 static constexpr uint8_t kUuid[16] = {0x84, 0x08, 0x38, 0x89, 0xad, 0x8a, 0x32, 0x01,
                                      0xa2, 0x68, 0x3e, 0x06, 0xb0, 0x10, 0x14, 0xf9};
-static constexpr uintptr_t kFramebufferBranchOffset = 0x61a7c;
-static constexpr uint32_t kFramebufferBranchWord = 0x37000848;
 
 static unsigned indexNamed(const char *wanted, const char *(*nameAt)(unsigned)) {
     for (unsigned i = 0;; ++i) {
@@ -27,33 +23,7 @@ static unsigned indexNamed(const char *wanted, const char *(*nameAt)(unsigned)) 
     }
 }
 
-// The original plugin's private copy of one framebuffer-format branch. Return the
-// original Mach error; do not alter signing policy or another QuartzCore branch.
-static kern_return_t patchFramebufferBranch(uintptr_t site, const char **step) {
-    uint32_t word = 0;
-    vm_size_t got = 0;
-    *step = "read";
-    kern_return_t result = vm_read_overwrite(mach_task_self(), site, sizeof word, (vm_address_t)&word, &got);
-    if (result != KERN_SUCCESS) return result;
-    if (got != sizeof word) return KERN_INVALID_ADDRESS;
-    if (word != kFramebufferBranchWord) return KERN_INVALID_VALUE;
-    const vm_address_t page = site & ~(uintptr_t)(vm_page_size - 1);
-    *step = "protect-rw";
-    result = vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-    if (result != KERN_SUCCESS) return result;
-    const uint32_t nop = 0xd503201f;
-    *step = "write";
-    result = vm_write(mach_task_self(), site, (vm_offset_t)&nop, sizeof nop);
-    const kern_return_t restored = vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
-    sys_icache_invalidate((void *)site, sizeof nop);
-    if (result != KERN_SUCCESS) return result;
-    *step = "protect-rx";
-    if (restored != KERN_SUCCESS) return restored;
-    *step = "done";
-    return KERN_SUCCESS;
-}
-
-static bool configure(bool patchBgra) {
+static bool configure() {
     void *start = dlsym(RTLD_DEFAULT, "CARenderServerStart");
 #if __has_feature(ptrauth_calls)
     start = ptrauth_strip(start, ptrauth_key_function_pointer);
@@ -98,10 +68,8 @@ static bool configure(bool patchBgra) {
     setOption(force, false);
     setOption(mirroring, false);
     setOption(compression, true);
-    const char *step = "not-requested";
-    const kern_return_t result = patchBgra ? patchFramebufferBranch((uintptr_t)header + kFramebufferBranchOffset, &step) : KERN_SUCCESS;
-    os_log(OS_LOG_DEFAULT, "NativeAdrenoMetal D74: options %u/%u/%u/%u branch %{public}s kr=%d",
-           headroom, force, mirroring, compression, step, result);
-    return result == KERN_SUCCESS;
+    os_log(OS_LOG_DEFAULT, "NativeAdrenoMetal D74: options %u/%u/%u/%u",
+           headroom, force, mirroring, compression);
+    return true;
 }
 }

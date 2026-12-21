@@ -1,0 +1,197 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -2024,6 +2024,15 @@
+ - (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values error:(NSError **)error {
+  return [self nb_newFunctionWithName:name constantValues:values zeroRest:NO error:error];
+ }
++- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values
++                       pipelineLibrary:(id)pipelineLibrary error:(NSError **)error {
++ (void)pipelineLibrary;
++ if(!name.length){if(error)*error=nbError(@"a function name is required");return nil;}
++ if(values)return [self newFunctionWithName:name constantValues:values error:error];
++ id<MTLFunction> function=[self newFunctionWithName:name];
++ if(error)*error=function?nil:functionLookupError(self,name,[NSString stringWithFormat:@"Metal function %@ not found",name]);
++ return function;
++}
+ // zeroRest: every constant the function declares that values leaves out is zero (nmb_function_new_specialized_zero_rest); only for the
+ // retry of a pipeline the runtime refused because such a constant had no value.
+ - (id<MTLFunction>)nb_newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values zeroRest:(BOOL)zeroRest
+@@ -6106,6 +6115,26 @@
+ @protocol NBOriginalStitching
+ - (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
+ @end
++// Independent lanes for Metal's asynchronous pipeline creation APIs.
++static void nbCompilePSO(dispatch_block_t work) {
++ static dispatch_queue_t lanes[2];
++ static dispatch_once_t once;
++ static std::atomic<unsigned> next{0};
++ dispatch_once(&once,^{
++  auto attr=dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0);
++  lanes[0]=dispatch_queue_create("org.unixnu.native-metal.pipeline.0",attr);
++  lanes[1]=dispatch_queue_create("org.unixnu.native-metal.pipeline.1",attr);
++ });
++ dispatch_async(lanes[next.fetch_add(1,std::memory_order_relaxed)&1u],^{
++  @autoreleasepool { work(); }
++ });
++}
++static void nbDeliverPSO(dispatch_block_t work) {
++ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
++  @autoreleasepool { work(); }
++ });
++}
++
+ @interface NBDeviceMethods : NSObject
+ @end
+ static void fillBaseLimits(id device);
+@@ -6456,10 +6485,50 @@
+  auto word=[&](uint32_t v){const uint8_t *b=(const uint8_t *)&v;request.insert(request.end(),b,b+4);};
+  const char *text=dag.UTF8String;
+  word(0x64616720 /* 'dag ' */);request.insert(request.end(),text,text+strlen(text)+1);
+- word(0x6e756d66 /* 'numf' */);word((uint32_t)functions.count);
+- for(id function in functions) {
+-  NSData *bitcode=[function isKindOfClass:[NBFunction class]]?functionBitcode((NBFunction *)function):nil;
+-  if(!bitcode){if(error)*error=nbError([NSString stringWithFormat:@"stitched function %@ has no bitcode here",[function name]]);return nil;}
++ // Request 14 takes AIR definitions, not one copy per DAG use. The per-object
++ // bitCodeHash includes a serial, so compare the wrapped bytes themselves.
++ NSMutableDictionary<NSString *,NSData *> *definitions=[NSMutableDictionary dictionary];
++ NSMutableDictionary<NSString *,NBFunction *> *exports=[NSMutableDictionary dictionary];
++ NSMutableArray<NSData *> *modules=[NSMutableArray array];
++ NSMutableSet<NSString *> *outputs=[NSMutableSet set];
++ for(MTLFunctionStitchingGraph *graph in graphs) {
++  NSString *name=graph.functionName;
++  if(!name.length || [outputs containsObject:name]) {
++   if(error)*error=nbError([NSString stringWithFormat:@"invalid or duplicate stitching output %@",name]);
++   return nil;
++  }
++  [outputs addObject:name];
++ }
++ for(id item in functions) {
++  NBFunction *function=[item isKindOfClass:[NBFunction class]]?(NBFunction *)item:nil;
++  NSString *name=function.name, *symbol=function.sourceName?:name;
++  NSData *bitcode=function?functionBitcode(function):nil;
++  if(!name.length || !symbol.length || !bitcode.length || bitcode.length>UINT32_MAX) {
++   if(error)*error=nbError([NSString stringWithFormat:@"stitched function %@ has no valid bitcode here",name]);
++   return nil;
++  }
++  if([outputs containsObject:symbol] || [outputs containsObject:name]) {
++   if(error)*error=nbError([NSString stringWithFormat:@"stitching output collides with input %@ (%@)",name,symbol]);
++   return nil;
++  }
++  // Keep distinct exported names in the DAG. A single export cannot name
++  // conflicting specializations, nor can two AIR bodies define one symbol.
++  NBFunction *prior=exports[name];
++  NSData *previous=definitions[symbol];
++  if((prior && (![(prior.sourceName?:prior.name) isEqualToString:symbol] ||
++                prior.constantsText!=function.constantsText)) ||
++     (previous && ![previous isEqualToData:bitcode])) {
++   if(error)*error=nbError([NSString stringWithFormat:@"conflicting stitching definitions for %@ (%@)",name,symbol]);
++   return nil;
++  }
++  exports[name]=function;
++  if(previous)continue;
++  definitions[symbol]=bitcode;
++  [modules addObject:bitcode];
++ }
++ if(modules.count>UINT32_MAX){if(error)*error=nbError(@"too many stitching inputs");return nil;}
++ word(0x6e756d66 /* 'numf' */);word((uint32_t)modules.count);
++ for(NSData *bitcode in modules) {
+   word(0x62697463 /* 'bitc' */);word((uint32_t)bitcode.length);
+   const uint8_t *b=(const uint8_t *)bitcode.bytes;request.insert(request.end(),b,b+bitcode.length);
+  }
+@@ -6573,18 +6642,24 @@
+ // iPadOS 27's QuartzCore builds its backdrop compute pipelines (Liquid Glass luma, backdrop capture) with this short form: unanswered, the
+ // render server got nil and aborted with "Metal failed to build compute pipeline" on the first backdrop (a respring).
+ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d completionHandler:(void (^)(id<MTLComputePipelineState>,NSError *))handler {
+- NSError *error=nil;
+- id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&error];
+- if(handler)handler(state,error);
++ MTLComputePipelineDescriptor *snapshot=[d copy];
++ nbCompilePSO(^{
++  NSError *error=nil;
++  id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithDescriptor:snapshot options:MTLPipelineOptionNone reflection:nil error:&error];
++  if(handler)nbDeliverPSO(^{handler(state,error);});
++ });
+ }
+ - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)error {
+  return [(id<MTLDevice>)self newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:error];
+ }
+ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options
+                             completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
+- NSError *error=nil;MTLComputePipelineReflection *reflection=nil;
+- id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithDescriptor:d options:options reflection:&reflection error:&error];
+- handler(state,reflection,error);
++ MTLComputePipelineDescriptor *snapshot=[d copy];
++ nbCompilePSO(^{
++  NSError *error=nil;MTLComputePipelineReflection *reflection=nil;
++  id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithDescriptor:snapshot options:options reflection:&reflection error:&error];
++  if(handler)nbDeliverPSO(^{handler(state,reflection,error);});
++ });
+ }
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)error {
+  return [(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:error];
+@@ -6649,8 +6724,6 @@
+  if(dumpRange().first)state.dumpInfo=renderDumpInfo(d);
+  return (id<MTLRenderPipelineState>)state;
+ }
+-// The asynchronous forms make the pipeline on the caller's thread and call the handler before returning, as the library's
+-// newFunctionWithName:constantValues:completionHandler: does (RenderBox's pipeline loader, Core Image's bilateral solver).
+ // A tile pipeline (MTLTileRenderPipelineDescriptor): the runtime compiles the tile function as a compute kernel under the descriptor's
+ // colour formats; a render encoder dispatches it per tile of its pass.
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+@@ -6691,29 +6764,42 @@
+ }
+ - (void)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+                                completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+- NSError *error=nil;MTLRenderPipelineReflection *reflection=nil;
+- id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithTileDescriptor:d options:options reflection:&reflection error:&error];
+- handler(state,reflection,error);
++ MTLTileRenderPipelineDescriptor *snapshot=[d copy];
++ nbCompilePSO(^{
++  NSError *error=nil;MTLRenderPipelineReflection *reflection=nil;
++  id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithTileDescriptor:snapshot options:options reflection:&reflection error:&error];
++  if(handler)nbDeliverPSO(^{handler(state,reflection,error);});
++ });
+ }
+ - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d completionHandler:(MTLNewRenderPipelineStateCompletionHandler)handler {
+- NSError *error=nil;id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:d error:&error];
+- handler(state,error);
++ MTLRenderPipelineDescriptor *snapshot=[d copy];
++ nbCompilePSO(^{
++  NSError *error=nil;id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:snapshot error:&error];
++  if(handler)nbDeliverPSO(^{handler(state,error);});
++ });
+ }
+ - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+                            completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+- NSError *error=nil;MTLRenderPipelineReflection *reflection=nil;
+- id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:d options:options reflection:&reflection error:&error];
+- handler(state,reflection,error);
++ MTLRenderPipelineDescriptor *snapshot=[d copy];
++ nbCompilePSO(^{
++  NSError *error=nil;MTLRenderPipelineReflection *reflection=nil;
++  id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:snapshot options:options reflection:&reflection error:&error];
++  if(handler)nbDeliverPSO(^{handler(state,reflection,error);});
++ });
+ }
+ - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function completionHandler:(MTLNewComputePipelineStateCompletionHandler)handler {
+- NSError *error=nil;id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function error:&error];
+- handler(state,error);
++ nbCompilePSO(^{
++  NSError *error=nil;id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function error:&error];
++  if(handler)nbDeliverPSO(^{handler(state,error);});
++ });
+ }
+ - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function options:(MTLPipelineOption)options
+                           completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
+- NSError *error=nil;MTLComputePipelineReflection *reflection=nil;
+- id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function options:options reflection:&reflection error:&error];
+- handler(state,reflection,error);
++ nbCompilePSO(^{
++  NSError *error=nil;MTLComputePipelineReflection *reflection=nil;
++  id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function options:options reflection:&reflection error:&error];
++  if(handler)nbDeliverPSO(^{handler(state,reflection,error);});
++ });
+ }
+ // SPI: a precompiled pipeline library (RenderBox.framework/default.pipelinelib) holds Apple GPU binaries. None is opened; the caller logs the
+ // error and builds its pipelines from the shader library instead (RB::Device::render_pipeline_state).
