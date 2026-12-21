@@ -423,6 +423,934 @@ def build():
     (OUT / "make-arguments.json").write_text(json.dumps(common, indent=2) + "\n")
     run(["make", "exporthdrs", *common], cwd=XNU, env=env, log="exporthdrs.log")
     run(["make", "installhdrs", *common], cwd=XNU, env=env, log="installhdrs.log")
+    if sys.argv[1:] == ["r73-complete-r3"]:
+        def patch_one(path, old, new, label):
+            t = path.read_text()
+            if t.count(old) != 1:
+                raise RuntimeError(f"{label}: expected 1 match in {path.name}, got {t.count(old)}")
+            path.write_text(t.replace(old, new, 1))
+
+        def patch_in_fn(path, fn_header, anchor, insert, label):
+            t = path.read_text()
+            start = t.find(fn_header)
+            if start < 0:
+                raise RuntimeError(f"{label}: function header not found in {path.name}: {fn_header!r}")
+            pos = t.find(anchor, start)
+            if pos < 0:
+                raise RuntimeError(f"{label}: anchor not found after {fn_header!r} in {path.name}: {anchor!r}")
+            path.write_text(t[:pos] + insert + t[pos:])
+
+        # 1. bsd/miscfs/bindfs/{bindfs.h, bind_vnops.c, bind_vfsops.c}:
+        #    initproc + ace6-debug bindfs gate AND BINDM_PATH_FROM_ID + bindfs_vget
+        bindfs_h = XNU / "bsd/miscfs/bindfs/bindfs.h"
+        patch_one(bindfs_h,
+            '#define BINDM_CASEINSENSITIVE 0x0000000000000002\n',
+            '#define BINDM_CASEINSENSITIVE 0x0000000000000002\n'
+            '#define BINDM_PATH_FROM_ID 0x40000000ULL\n'
+            '#define BIND_ROOT_INO 2\n',
+            "bindfs.h flags")
+
+        bind_vnops = XNU / "bsd/miscfs/bindfs/bind_vnops.c"
+        patch_one(bind_vnops, '#define BIND_ROOT_INO 2\n\n', '', "bind_vnops.c BIND_ROOT_INO")
+
+        bindfs_c = XNU / "bsd/miscfs/bindfs/bind_vfsops.c"
+        patch_one(bindfs_c,
+            '#include <IOKit/IOBSD.h>\n',
+            '#include <IOKit/IOBSD.h>\n#include <os/atomic_private.h>\n#include <pexpert/pexpert.h>\n',
+            "bindfs includes")
+        patch_one(bindfs_c,
+            '#define BINDFS_ENTITLEMENT "com.apple.private.bindfs-allow"\n',
+            '#define BINDFS_ENTITLEMENT "com.apple.private.bindfs-allow"\n'
+            'extern int ace6_startup_bindfs_active;\n'
+            'extern int ace6_startup_bindfs_file_ids;\n'
+            'extern int proc_isinitproc(proc_t p);\n'
+            'static bool ace6_debug_bindfs_allowed(kauth_cred_t cred) {\n'
+            '\tuint32_t flag = 0;\n'
+            '\treturn cred != NULL && kauth_cred_getuid(cred) == 0 &&\n'
+            '\t    PE_parse_boot_argn("ace6-debug", &flag, sizeof(flag)) && flag == 1;\n'
+            '}\n',
+            "bindfs hdr")
+        patch_one(bindfs_c,
+            '\tif (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT)) {\n\t\treturn EPERM;\n\t}\n',
+            '\tif (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT) &&\n'
+            '\t    !(ace6_startup_bindfs_active && proc_isinitproc(current_proc())) &&\n'
+            '\t    !ace6_debug_bindfs_allowed(cred)) {\n\t\treturn EPERM;\n\t}\n',
+            "bindfs check")
+        patch_one(bindfs_c,
+            '\txmp->bindm_flags = BINDM_CASEINSENSITIVE; /* default to case insensitive */\n',
+            '\txmp->bindm_flags = BINDM_CASEINSENSITIVE; /* default to case insensitive */\n'
+            '\tif (ace6_startup_bindfs_active && ace6_startup_bindfs_file_ids && proc_isinitproc(current_proc())) {\n'
+            '\t\txmp->bindm_flags |= BINDM_PATH_FROM_ID;\n'
+            '\t\tmp->mnt_kern_flag |= MNTK_PATH_FROM_ID;\n'
+            '\t}\n',
+            "bindfs mount file_ids")
+        patch_one(bindfs_c,
+            '\t\t\t/* don\'t support vget */\n'
+            '\t\t\tcapabilities.capabilities[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);\n'
+            '\n'
+            '\t\t\tcapabilities.capabilities[VOL_CAPABILITIES_FORMAT] |= VOL_CAP_FMT_HIDDEN_FILES; /* Always support UF_HIDDEN */\n'
+            '\n'
+            '\t\t\tcapabilities.valid[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);\n',
+            '\t\t\t/* Preserve lower persistent IDs only on the staged-apps view. */\n'
+            '\t\t\tif (!(bind_mp->bindm_flags & BINDM_PATH_FROM_ID)) {\n'
+            '\t\t\t\tcapabilities.capabilities[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);\n'
+            '\t\t\t\tcapabilities.valid[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);\n'
+            '\t\t\t}\n'
+            '\n'
+            '\t\t\tcapabilities.capabilities[VOL_CAPABILITIES_FORMAT] |= VOL_CAP_FMT_HIDDEN_FILES; /* Always support UF_HIDDEN */\n',
+            "bindfs caps")
+        vget_fn = (
+            'static int\n'
+            'bindfs_vget(struct mount * mp, ino64_t ino, struct vnode ** vpp, vfs_context_t ctx)\n'
+            '{\n'
+            '\tstruct bind_mount * bindm = MOUNTTOBINDMOUNT(mp);\n'
+            '\tvnode_t lowerroot;\n'
+            '\tvnode_t lowervp = NULLVP;\n'
+            '\tchar * lowerpath = NULL;\n'
+            '\tchar * rootpath = NULL;\n'
+            '\tconst char * relative = NULL;\n'
+            '\tsize_t rootlen;\n'
+            '\tint len, error;\n'
+            '\t*vpp = NULLVP;\n'
+            '\tif (bindm == NULL || !(bindm->bindm_flags & BINDM_PATH_FROM_ID)) {\n'
+            '\t\treturn ENOTSUP;\n'
+            '\t}\n'
+            '\tlowerroot = bindm->bindm_lowerrootvp;\n'
+            '\tif (ino == BIND_ROOT_INO) {\n'
+            '\t\treturn bindfs_root(mp, vpp, ctx);\n'
+            '\t}\n'
+            '\terror = vnode_getwithref(lowerroot);\n'
+            '\tif (error) {\n'
+            '\t\treturn error;\n'
+            '\t}\n'
+            '\terror = VFS_VGET(vnode_mount(lowerroot), ino, &lowervp, ctx);\n'
+            '\tif (error) {\n'
+            '\t\tvnode_put(lowerroot);\n'
+            '\t\treturn error;\n'
+            '\t}\n'
+            '\tif (lowervp == lowerroot) {\n'
+            '\t\tvnode_put(lowervp);\n'
+            '\t\tvnode_put(lowerroot);\n'
+            '\t\treturn bindfs_root(mp, vpp, ctx);\n'
+            '\t}\n'
+            '\tlowerpath = zalloc(ZV_NAMEI);\n'
+            '\trootpath = zalloc(ZV_NAMEI);\n'
+            '\tlen = MAXPATHLEN;\n'
+            '\terror = vn_getpath_fsenter(lowervp, lowerpath, &len);\n'
+            '\tvnode_put(lowervp);\n'
+            '\tif (error == 0) {\n'
+            '\t\tlen = MAXPATHLEN;\n'
+            '\t\terror = vn_getpath_fsenter(lowerroot, rootpath, &len);\n'
+            '\t}\n'
+            '\tvnode_put(lowerroot);\n'
+            '\tif (error == 0) {\n'
+            '\t\trootlen = strlen(rootpath);\n'
+            '\t\tif (rootlen == 1 && rootpath[0] == \'/\') {\n'
+            '\t\t\trelative = lowerpath + 1;\n'
+            '\t\t} else if (strncmp(lowerpath, rootpath, rootlen) == 0 && lowerpath[rootlen] == \'/\') {\n'
+            '\t\t\trelative = lowerpath + rootlen + 1;\n'
+            '\t\t}\n'
+            '\t\tif (relative && *relative) {\n'
+            '\t\t\terror = vnode_getwithref(bindm->bindm_rootvp);\n'
+            '\t\t\tif (error == 0) {\n'
+            '\t\t\t\terror = vnode_lookupat(relative, VNODE_LOOKUP_NOFOLLOW | VNODE_LOOKUP_NOCROSSMOUNT,\n'
+            '\t\t\t\t    vpp, vfs_context_kernel(), bindm->bindm_rootvp);\n'
+            '\t\t\t\tvnode_put(bindm->bindm_rootvp);\n'
+            '\t\t\t}\n'
+            '\t\t} else {\n'
+            '\t\t\terror = ENOENT;\n'
+            '\t\t}\n'
+            '\t}\n'
+            '\tzfree(ZV_NAMEI, lowerpath);\n'
+            '\tzfree(ZV_NAMEI, rootpath);\n'
+            '\treturn error;\n'
+            '}\n\n'
+        )
+        patch_one(bindfs_c,
+            'extern const struct vnodeopv_desc bindfs_vnodeop_opv_desc;\n',
+            vget_fn + 'extern const struct vnodeopv_desc bindfs_vnodeop_opv_desc;\n',
+            "bindfs_vget def")
+        patch_one(bindfs_c,
+            '\t.vfs_sync               = bindfs_sync,\n',
+            '\t.vfs_sync               = bindfs_sync,\n\t.vfs_vget               = bindfs_vget,\n',
+            "bindfs_vget wire")
+
+        # 2. iokit/Kernel/IOUserClient.cpp: plr-native-sandbox-grant + plr-kobj-map-grant
+        iouc_cpp = XNU / "iokit/Kernel/IOUserClient.cpp"
+        iouc_helpers = (
+            'extern "C" void proc_selfname(char * buf, int size);\n'
+            'static bool\n'
+            'native_sandbox_grant(IOService * service)\n'
+            '{\n'
+            '\tif (!service) {\n'
+            '\t\treturn false;\n'
+            '\t}\n'
+            '\tconst char * cls = service->getMetaClass() ? service->getMetaClass()->getClassName() : nullptr;\n'
+            '\tif (cls && (0 == strcmp(cls, "AnnibaleGPU") ||\n'
+            '\t    0 == strcmp(cls, "Ace6AudioDevice") ||\n'
+            '\t    0 == strcmp(cls, "AnnibaleIris"))) {\n'
+            '\t\treturn true;\n'
+            '\t}\n'
+            '\tOSString * list = OSDynamicCast(OSString, service->getProperty("NativeSandboxGrantProcess"));\n'
+            '\tif (!list) {\n'
+            '\t\treturn false;\n'
+            '\t}\n'
+            '\tconst char * at = list->getCStringNoCopy();\n'
+            '\tif (at && at[0] == \'*\' && at[1] == 0) {\n'
+            '\t\treturn true;\n'
+            '\t}\n'
+            '\tchar name[17] = {};\n'
+            '\tproc_selfname(name, sizeof(name));\n'
+            '\tfor (; at && *at;) {\n'
+            '\t\tsize_t length = 0;\n'
+            '\t\twhile (at[length] && at[length] != \',\') {\n'
+            '\t\t\t++length;\n'
+            '\t\t}\n'
+            '\t\tif (length && 0 == strncmp(name, at, length < sizeof(name) - 1 ? length : sizeof(name) - 1)\n'
+            '\t\t    && (length >= sizeof(name) - 1 || name[length] == 0)) {\n'
+            '\t\t\treturn true;\n'
+            '\t\t}\n'
+            '\t\tat += length + (at[length] == \',\' ? 1 : 0);\n'
+            '\t}\n'
+            '\treturn false;\n'
+            '}\n\n'
+            'extern "C" boolean_t native_adreno_connect_granted(io_object_t obj);\n'
+            'extern "C" boolean_t\n'
+            'native_adreno_connect_granted(io_object_t obj)\n'
+            '{\n'
+            '\tIOUserClient * client = OSDynamicCast(IOUserClient, (OSObject *) obj);\n'
+            '\tif (!client || !client->getMetaClass()) {\n'
+            '\t\treturn FALSE;\n'
+            '\t}\n'
+            '\tconst char * cls = client->getMetaClass()->getClassName();\n'
+            '\treturn cls && (0 == strcmp(cls, "AnnibaleGPUUserClient") ||\n'
+            '\t    0 == strcmp(cls, "AGXDeviceUserClient") ||\n'
+            '\t    0 == strcmp(cls, "Ace6AudioUserClient") ||\n'
+            '\t    0 == strcmp(cls, "AnnibaleIrisUserClient"));\n'
+            '}\n\n'
+        )
+        patch_one(iouc_cpp,
+            '/* Routine io_registry_entry_set_properties */\n',
+            iouc_helpers + '/* Routine io_registry_entry_set_properties */\n',
+            "iouc helpers")
+        patch_one(iouc_cpp,
+            '\t\telse if (0 != mac_iokit_check_set_properties(kauth_cred_get(),\n'
+            '\t\t    registry_entry, obj)) {\n',
+            '\t\telse if (!(OSDynamicCast(IOService, entry) && native_sandbox_grant(OSDynamicCast(IOService, entry)))\n'
+            '\t\t    && 0 != mac_iokit_check_set_properties(kauth_cred_get(),\n'
+            '\t\t    registry_entry, obj)) {\n',
+            "iouc set_properties")
+        patch_one(iouc_cpp,
+            '\tif (mac_iokit_check_open_service(kauth_cred_get(), service, connect_type) != 0) {\n',
+            '\tif (!native_sandbox_grant(service) && mac_iokit_check_open_service(kauth_cred_get(), service, connect_type) != 0) {\n',
+            "iouc open_service")
+        patch_one(iouc_cpp,
+            '\t\t\telse if (0 != mac_iokit_check_open(kauth_cred_get(), client, connect_type)) {\n',
+            '\t\t\telse if (!native_sandbox_grant(service)\n'
+            '\t\t\t    && 0 != mac_iokit_check_open(kauth_cred_get(), client, connect_type)) {\n',
+            "iouc check_open")
+        patch_one(iouc_cpp,
+            '\t\t\tif ((kIOReturnSuccess == res)\n'
+            '\t\t\t    && gIOUCFilterCallbacks\n'
+            '\t\t\t    && gIOUCFilterCallbacks->io_filter_resolver) {\n',
+            '\t\t\tif ((kIOReturnSuccess == res)\n'
+            '\t\t\t    && !native_sandbox_grant(service)\n'
+            '\t\t\t    && gIOUCFilterCallbacks\n'
+            '\t\t\t    && gIOUCFilterCallbacks->io_filter_resolver) {\n',
+            "iouc filter")
+
+        # 3. osfmk/device/iokit_rpc.c & osfmk/kern/ipc_kobject.c: plr-kobj-map-grant
+        iokit_rpc = XNU / "osfmk/device/iokit_rpc.c"
+        patch_one(iokit_rpc,
+            'MIGEXTERN io_object_t\niokit_lookup_ident_port(\n',
+            'extern boolean_t native_adreno_connect_granted(io_object_t obj);\n'
+            'boolean_t native_kobj_map_grant(ipc_port_t port, mach_msg_id_t msgh_id);\n'
+            'boolean_t\n'
+            'native_kobj_map_grant(ipc_port_t port, mach_msg_id_t msgh_id)\n'
+            '{\n'
+            '\tif ((msgh_id != 2863 && msgh_id != 2864) || !IP_VALID(port) || ip_kotype(port) != IKOT_IOKIT_CONNECT) {\n'
+            '\t\treturn FALSE;\n'
+            '\t}\n'
+            '\tio_object_t obj = iokit_lookup_connect_port(port);\n'
+            '\tif (!obj) {\n'
+            '\t\treturn FALSE;\n'
+            '\t}\n'
+            '\tboolean_t granted = native_adreno_connect_granted(obj);\n'
+            '\tiokit_remove_connect_reference(obj);\n'
+            '\treturn granted;\n'
+            '}\n\n'
+            'MIGEXTERN io_object_t\niokit_lookup_ident_port(\n',
+            "iokit_rpc kobj_map_grant")
+
+        ipc_kobj = XNU / "osfmk/kern/ipc_kobject.c"
+        patch_one(ipc_kobj,
+            '#include <ipc/ipc_port.h>\n',
+            '#include <ipc/ipc_port.h>\n\nextern boolean_t native_kobj_map_grant(ipc_port_t port, mach_msg_id_t msgh_id);\n',
+            "ipc_kobject decl")
+        patch_one(ipc_kobj,
+            '\t    mac_task_kobj_msg_evaluate != NULL) {\n',
+            '\t    mac_task_kobj_msg_evaluate != NULL &&\n'
+            '\t    !native_kobj_map_grant(port, request_msgh_id)) {\n',
+            "ipc_kobject hook")
+
+        # 4. osfmk/vm/vm_dyld_pager.c: plr-dyld-pages + plr-dyld-image-offset
+        dyld_c = XNU / "osfmk/vm/vm_dyld_pager.c"
+        patch_one(dyld_c,
+            '\t\tif (delta * 4 >= PAGE_SIZE) {\n',
+            '\t\tif (delta * 4 >= segInfo->page_size) {\n',
+            "dyld delta")
+        patch_one(dyld_c,
+            '\t\tsegStartAddress = hdr->mwli_image_address + seg->segment_offset;\n'
+            '\t\tsegEndAddress = segStartAddress + seg->page_count * seg->page_size;\n'
+            '\t\tif (segStartAddress <= userVA && userVA < segEndAddress) {\n'
+            '\t\t\tsegInfo = seg;\n'
+            '\t\t\tpageIndex = (uint32_t)(userVA - segStartAddress) / PAGE_SIZE;\n',
+            '\t\tif (!startsInfo->seg_info_offset[segIndex]) {\n'
+            '\t\t\tcontinue;\n'
+            '\t\t}\n'
+            '\t\tif (seg->page_size != hdr->mwli_page_size || seg->page_size != end_contents - contents ||\n'
+            '\t\t    seg->segment_offset > UINT64_MAX - hdr->mwli_image_address) {\n'
+            '\t\t\treturn KERN_FAILURE;\n'
+            '\t\t}\n'
+            '\t\tsegStartAddress = hdr->mwli_image_address + seg->segment_offset;\n'
+            '\t\tif (segStartAddress > UINT64_MAX - (uint64_t)seg->page_count * seg->page_size) {\n'
+            '\t\t\treturn KERN_FAILURE;\n'
+            '\t\t}\n'
+            '\t\tsegEndAddress = segStartAddress + seg->page_count * seg->page_size;\n'
+            '\t\tif (segStartAddress <= userVA && userVA < segEndAddress) {\n'
+            '\t\t\tsegInfo = seg;\n'
+            '\t\t\tif (seg->page_size > PAGE_SIZE && (userVA - segStartAddress) % seg->page_size) {\n'
+            '\t\t\t\treturn KERN_INVALID_ARGUMENT;\n'
+            '\t\t\t}\n'
+            '\t\t\tpageIndex = (uint32_t)(userVA - segStartAddress) / seg->page_size;\n',
+            "dyld seg bounds")
+        patch_one(dyld_c,
+            '\t\t\tif (pageIndex >= seg->page_count) {\n',
+            '\t\t\tif ((uintptr_t)&seg->page_start[seg->page_count] > (uintptr_t)seg + seg->size || pageIndex >= seg->page_count) {\n',
+            "dyld pageIndex bounds")
+        dyld_helpers = (
+            'static bool\n'
+            'plr_fixup_window(uint64_t image, uint64_t va, uint64_t off,\n'
+            '    uint64_t map_va, uint64_t map_off, uint64_t size, uint32_t unit,\n'
+            '    uint64_t *within)\n'
+            '{\n'
+            '\tif (unit != 16384 || PAGE_SIZE != 4096 || va < image || va < map_va ||\n'
+            '\t    off < map_off || va - map_va != off - map_off ||\n'
+            '\t    ((image | va | off | map_va | map_off) & (PAGE_SIZE - 1)) ||\n'
+            '\t    size < unit || size > UINT64_MAX - map_off || size > UINT64_MAX - map_va) {\n'
+            '\t\treturn false;\n'
+            '\t}\n'
+            '\tconst uint64_t delta = (va - image) & (unit - 1);\n'
+            '\tconst uint64_t rel = off - map_off;\n'
+            '\tif (rel < delta || rel - delta > size - unit) {\n'
+            '\t\treturn false;\n'
+            '\t}\n'
+            '\t*within = delta;\n'
+            '\treturn true;\n'
+            '}\n\n'
+            'static kern_return_t\n'
+            'dyld_pager_peek(\n'
+            '\tvm_object_t                    object,\n'
+            '\tvm_object_offset_t             backing_offset,\n'
+            '\tvoid                           *buffer,\n'
+            '\tstruct vm_object_fault_info    *fault_info)\n'
+            '{\n'
+            '\tvm_page_t page, top_page = VM_PAGE_NULL;\n'
+            '\tvm_prot_t prot;\n'
+            '\tkern_return_t error_code;\n'
+            '\tvm_fault_return_t vmfr;\n'
+            '\tstruct vm_object_fault_info local_fault = *fault_info;\n'
+            '\tlocal_fault.lo_offset = backing_offset;\n'
+            '\tlocal_fault.hi_offset = backing_offset + PAGE_SIZE;\n'
+            'retry:\n'
+            '\tvm_object_lock(object);\n'
+            '\tvm_object_paging_begin(object);\n'
+            '\terror_code = 0;\n'
+            '\tprot = VM_PROT_READ;\n'
+            '\tpage = VM_PAGE_NULL;\n'
+            '\tvmfr = vm_fault_page(object, backing_offset, VM_PROT_READ, FALSE, FALSE, &prot, &page, &top_page, NULL,\n'
+            '\t    &error_code, FALSE, &local_fault);\n'
+            '\tswitch (vmfr) {\n'
+            '\tcase VM_FAULT_SUCCESS:\n'
+            '\t\tbreak;\n'
+            '\tcase VM_FAULT_RETRY:\n'
+            '\t\tgoto retry;\n'
+            '\tcase VM_FAULT_MEMORY_SHORTAGE:\n'
+            '\t\tif (vm_page_wait(local_fault.interruptible)) {\n'
+            '\t\t\tgoto retry;\n'
+            '\t\t}\n'
+            '\t\treturn KERN_RESOURCE_SHORTAGE;\n'
+            '\tcase VM_FAULT_SUCCESS_NO_VM_PAGE:\n'
+            '\t\tvm_object_paging_end(object);\n'
+            '\t\tvm_object_unlock(object);\n'
+            '\t\treturn KERN_MEMORY_ERROR;\n'
+            '\tdefault:\n'
+            '\t\treturn KERN_MEMORY_ERROR;\n'
+            '\t}\n'
+            '\tvm_object_t page_object = VM_PAGE_OBJECT(page);\n'
+            '\tconst void *source = (const void *)phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(page) << PAGE_SHIFT);\n'
+            '\tif (page_object->code_signed) {\n'
+            '\t\tvm_page_validate_cs_mapped(page, PAGE_SIZE, 0, source);\n'
+            '\t}\n'
+            '\tconst bool tainted = page->vmp_cs_tainted;\n'
+            '\tif (!tainted) {\n'
+            '\t\tbcopy(source, buffer, PAGE_SIZE);\n'
+            '\t}\n'
+            '\tvm_page_wakeup_done(page_object, page);\n'
+            '\tvm_object_paging_end(page_object);\n'
+            '\tvm_object_unlock(page_object);\n'
+            '\tif (top_page != VM_PAGE_NULL) {\n'
+            '\t\tvm_object_lock(object);\n'
+            '\t\tVM_PAGE_FREE(top_page);\n'
+            '\t\tvm_object_paging_end(object);\n'
+            '\t\tvm_object_unlock(object);\n'
+            '\t}\n'
+            '\treturn tainted ? KERN_CODESIGN_ERROR : KERN_SUCCESS;\n'
+            '}\n\n'
+        )
+        patch_one(dyld_c,
+            '/*\n * dyld_pager_data_request()\n',
+            dyld_helpers + '/*\n * dyld_pager_data_request()\n',
+            "dyld_pager_peek def")
+        patch_one(dyld_c,
+            '\tuint64_t                userVA;\n',
+            '\tuint64_t                userVA;\n'
+            '\tuint32_t                mwli_page_size;\n'
+            '\tvoid                   *fixup_buffer = NULL;\n'
+            '\tvoid                   *fixup_alloc = NULL;\n'
+            '\tuint32_t                i;\n',
+            "dyld locals")
+        patch_one(dyld_c,
+            '\thdr = (struct mwl_info_hdr *)pager->dyld_link_info;\n',
+            '\thdr = (struct mwl_info_hdr *)pager->dyld_link_info;\n'
+            '\tmwli_page_size = hdr->mwli_page_size;\n'
+            '\tif (mwli_page_size != PAGE_SIZE && !(PAGE_SIZE == 4096 && mwli_page_size == 16384)) {\n'
+            '\t\treturn KERN_INVALID_ARGUMENT;\n'
+            '\t}\n',
+            "dyld mwli_page_size")
+        patch_one(dyld_c,
+            '\tvm_object_reference(src_top_object); /* keep the source object alive */\n',
+            '\tvm_object_reference(src_top_object); /* keep the source object alive */\n'
+            '\tif (mwli_page_size > PAGE_SIZE) {\n'
+            '\t\tfixup_alloc = kalloc_data(2 * (vm_size_t)mwli_page_size, Z_WAITOK);\n'
+            '\t\tif (fixup_alloc == NULL) {\n'
+            '\t\t\tretval = KERN_RESOURCE_SHORTAGE;\n'
+            '\t\t\tgoto done;\n'
+            '\t\t}\n'
+            '\t\tfixup_buffer = (void *)(((uintptr_t)fixup_alloc + mwli_page_size - 1) & ~((uintptr_t)mwli_page_size - 1));\n'
+            '\t}\n',
+            "dyld fixup_alloc")
+        patch_one(dyld_c,
+            '\t\tbcopy((const char *)src_vaddr, (char *)dst_vaddr, PAGE_SIZE);\n',
+            '\t\tbcopy((const char *)src_vaddr, (char *)dst_vaddr, PAGE_SIZE);\n'
+            '\t\tassert(VM_PAGE_OBJECT(src_page) == src_page_object);\n'
+            '\t\tassert(src_page->vmp_busy);\n'
+            '\t\tassert(src_page_object->paging_in_progress > 0);\n'
+            '\t\tvm_object_lock(src_page_object);\n'
+            '\t\tvm_page_wakeup_done(src_top_object, src_page);\n'
+            '\t\tsrc_page = VM_PAGE_NULL;\n'
+            '\t\tvm_object_paging_end(src_page_object);\n'
+            '\t\tvm_object_unlock(src_page_object);\n'
+            '\t\tif (top_page != VM_PAGE_NULL) {\n'
+            '\t\t\tassert(VM_PAGE_OBJECT(top_page) == src_top_object);\n'
+            '\t\t\tvm_object_lock(src_top_object);\n'
+            '\t\t\tVM_PAGE_FREE(top_page);\n'
+            '\t\t\tvm_object_paging_end(src_top_object);\n'
+            '\t\t\tvm_object_unlock(src_top_object);\n'
+            '\t\t}\n',
+            "dyld early release")
+        patch_one(dyld_c,
+            '\t\t\tif (pager->dyld_file_offset[r] <= o &&\n'
+            '\t\t\t    o < pager->dyld_file_offset[r] + pager->dyld_size[r]) {\n',
+            '\t\t\tif (pager->dyld_file_offset[r] <= o &&\n'
+            '\t\t\t    o - pager->dyld_file_offset[r] < pager->dyld_size[r] &&\n'
+            '\t\t\t    o - pager->dyld_file_offset[r] <= UINT64_MAX - pager->dyld_address[r]) {\n',
+            "dyld range check")
+        patch_one(dyld_c,
+            '\t\t} else if (fixup_page(dst_vaddr, dst_vaddr + PAGE_SIZE, userVA, pager) != KERN_SUCCESS) {\n',
+            '\t\t} else if (mwli_page_size > PAGE_SIZE) {\n'
+            '\t\t\tconst vm_object_offset_t page_off = offset + cur_offset;\n'
+            '\t\t\tuint64_t within;\n'
+            '\t\t\tif (!plr_fixup_window(hdr->mwli_image_address, userVA, page_off,\n'
+            '\t\t\t    pager->dyld_address[r], pager->dyld_file_offset[r],\n'
+            '\t\t\t    pager->dyld_size[r], mwli_page_size, &within)) {\n'
+            '\t\t\t\tprintf("PLR dyld range rejected va=%llx image=%llx off=%llx map=%llx/%llx size=%llx\\n",\n'
+            '\t\t\t\t    userVA, (uint64_t)hdr->mwli_image_address, (uint64_t)page_off,\n'
+            '\t\t\t\t    (uint64_t)pager->dyld_address[r], (uint64_t)pager->dyld_file_offset[r],\n'
+            '\t\t\t\t    (uint64_t)pager->dyld_size[r]);\n'
+            '\t\t\t\tretval = KERN_INVALID_ARGUMENT;\n'
+            '\t\t\t\tbreak;\n'
+            '\t\t\t}\n'
+            '\t\t\tconst vm_object_offset_t base_off = page_off - within;\n'
+            '\t\t\tconst uint32_t part = (uint32_t)(within / PAGE_SIZE);\n'
+            '\t\t\tconst uint64_t base_userVA = userVA - within;\n'
+            '\t\t\tbcopy((const char *)dst_vaddr, (char *)fixup_buffer + (vm_offset_t)part * PAGE_SIZE, PAGE_SIZE);\n'
+            '\t\t\tretval = KERN_SUCCESS;\n'
+            '\t\t\tfor (i = 0; i < mwli_page_size / PAGE_SIZE; ++i) {\n'
+            '\t\t\t\tif (i == part) {\n'
+            '\t\t\t\t\tcontinue;\n'
+            '\t\t\t\t}\n'
+            '\t\t\t\tkr = dyld_pager_peek(src_top_object, base_off + (vm_object_offset_t)i * PAGE_SIZE,\n'
+            '\t\t\t\t    (char *)fixup_buffer + (vm_object_offset_t)i * PAGE_SIZE, &fault_info);\n'
+            '\t\t\t\tif (kr != KERN_SUCCESS) {\n'
+            '\t\t\t\t\tretval = kr;\n'
+            '\t\t\t\t\tbreak;\n'
+            '\t\t\t\t}\n'
+            '\t\t\t}\n'
+            '\t\t\tif (retval == KERN_SUCCESS) {\n'
+            '\t\t\t\tif (fixup_page((vm_offset_t)fixup_buffer, (vm_offset_t)fixup_buffer + mwli_page_size, base_userVA, pager) != KERN_SUCCESS) {\n'
+            '\t\t\t\t\tretval = KERN_FAILURE;\n'
+            '\t\t\t\t} else {\n'
+            '\t\t\t\t\tbcopy((const char *)fixup_buffer + (vm_offset_t)part * PAGE_SIZE, (char *)dst_vaddr, PAGE_SIZE);\n'
+            '\t\t\t\t}\n'
+            '\t\t\t}\n'
+            '\t\t} else if (fixup_page(dst_vaddr, dst_vaddr + PAGE_SIZE, userVA, pager) != KERN_SUCCESS) {\n',
+            "dyld fixup_window")
+        patch_one(dyld_c,
+            '\t\tassert(VM_PAGE_OBJECT(src_page) == src_page_object);\n'
+            '\t\tassert(src_page->vmp_busy);\n'
+            '\t\tassert(src_page_object->paging_in_progress > 0);\n'
+            '\t\tvm_object_lock(src_page_object);\n'
+            '\n'
+            '\t\t/*\n'
+            '\t\t * Cleanup the result of vm_fault_page() of the source page.\n'
+            '\t\t */\n'
+            '\t\tvm_page_wakeup_done(src_top_object, src_page);\n'
+            '\t\tsrc_page = VM_PAGE_NULL;\n'
+            '\t\tvm_object_paging_end(src_page_object);\n'
+            '\t\tvm_object_unlock(src_page_object);\n'
+            '\n'
+            '\t\tif (top_page != VM_PAGE_NULL) {\n'
+            '\t\t\tassert(VM_PAGE_OBJECT(top_page) == src_top_object);\n'
+            '\t\t\tvm_object_lock(src_top_object);\n'
+            '\t\t\tVM_PAGE_FREE(top_page);\n'
+            '\t\t\tvm_object_paging_end(src_top_object);\n'
+            '\t\t\tvm_object_unlock(src_top_object);\n'
+            '\t\t}\n'
+            '\t}\n',
+            '\t\tif (retval != KERN_SUCCESS) {\n\t\t\tbreak;\n\t\t}\n\t}\n',
+            "dyld remove old release")
+        patch_one(dyld_c,
+            '\tif (src_top_object != VM_OBJECT_NULL) {\n'
+            '\t\tvm_object_deallocate(src_top_object);\n'
+            '\t}\n'
+            '\treturn retval;\n',
+            '\tif (src_top_object != VM_OBJECT_NULL) {\n'
+            '\t\tvm_object_deallocate(src_top_object);\n'
+            '\t}\n'
+            '\tif (fixup_alloc != NULL) {\n'
+            '\t\tkfree_data(fixup_alloc, 2 * (vm_size_t)mwli_page_size);\n'
+            '\t}\n'
+            '\treturn retval;\n',
+            "dyld free fixup_alloc")
+
+        # 5. bsd/kern/kern_memorystatus.c: nuwa-jetsam-min-memlimit (128 MB floor, override jetsam-min-mb)
+        ms_c = XNU / "bsd/kern/kern_memorystatus.c"
+        patch_one(ms_c,
+            '__private_extern__ void\nmemorystatus_init(void)\n',
+            'static int32_t memorystatus_min_memlimit_mb = 128;\n\n'
+            '__private_extern__ void\nmemorystatus_init(void)\n',
+            "ms static")
+        patch_one(ms_c,
+            '\t\tPE_get_default("kern.jetsam_idle_snapshot", &memorystatus_idle_snapshot, sizeof(memorystatus_idle_snapshot));\n\t}\n',
+            '\t\tPE_get_default("kern.jetsam_idle_snapshot", &memorystatus_idle_snapshot, sizeof(memorystatus_idle_snapshot));\n\t}\n'
+            '\tPE_parse_boot_argn("jetsam-min-mb", &memorystatus_min_memlimit_mb, sizeof(memorystatus_min_memlimit_mb));\n',
+            "ms bootarg")
+        patch_one(ms_c,
+            '\tif (default_inactive_limit && inactive_limit == default_inactive_limit) {\n'
+            '\t\toptions |= MEMLIMIT_INACTIVE_FATAL;\n'
+            '\t}\n',
+            '\tif (default_inactive_limit && inactive_limit == default_inactive_limit) {\n'
+            '\t\toptions |= MEMLIMIT_INACTIVE_FATAL;\n'
+            '\t}\n'
+            '\tif (memorystatus_min_memlimit_mb > 0) {\n'
+            '\t\tif (active_limit > 0 && active_limit < memorystatus_min_memlimit_mb) {\n'
+            '\t\t\tactive_limit = memorystatus_min_memlimit_mb;\n'
+            '\t\t}\n'
+            '\t\tif (inactive_limit > 0 && inactive_limit < memorystatus_min_memlimit_mb) {\n'
+            '\t\t\tinactive_limit = memorystatus_min_memlimit_mb;\n'
+            '\t\t}\n'
+            '\t}\n',
+            "ms floor")
+
+        # 6. bsd/vfs/kpi_vfs.c: data-protection class emulation on !MNT_CPROTECT writable Data
+        #    defaulting enabled=1 unless owner-dataprotect=0 is explicitly passed.
+        kpi_c = XNU / "bsd/vfs/kpi_vfs.c"
+        dp_helpers = (
+            '#include <pexpert/pexpert.h>\n'
+            '#define NATIVE_DATAPROTECT_XATTR "com.unixnu.dataprotect-class"\n'
+            '#define NATIVE_DATAPROTECT_CLASS_D 4\n\n'
+            'static int\n'
+            'native_dataprotect_emulated(vnode_t vp)\n'
+            '{\n'
+            '\tstatic int enabled = -1;\n'
+            '\tif (enabled < 0) {\n'
+            '\t\tuint32_t value = 1;\n'
+            '\t\tPE_parse_boot_argn("owner-dataprotect", &value, sizeof(value));\n'
+            '\t\tenabled = (value != 0) ? 1 : 0;\n'
+            '\t}\n'
+            '\tmount_t mp = vp != NULLVP ? vnode_mount(vp) : NULL;\n'
+            '\treturn enabled && mp != NULL && !(vfs_flags(mp) & MNT_CPROTECT) && !vfs_isrdonly(mp) &&\n'
+            '\t       (vnode_isreg(vp) || vnode_isdir(vp));\n'
+            '}\n\n'
+            'static void\n'
+            'native_dataprotect_store_xattr(vnode_t vp, uint32_t dp_class, vfs_context_t ctx)\n'
+            '{\n'
+            '\tif (vp == NULLVP || dp_class == 0 || dp_class > 7) {\n'
+            '\t\treturn;\n'
+            '\t}\n'
+            '\tuio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_WRITE);\n'
+            '\tif (uio == NULL) {\n'
+            '\t\treturn;\n'
+            '\t}\n'
+            '\tuio_addiov(uio, CAST_USER_ADDR_T(&dp_class), sizeof(dp_class));\n'
+            '\t(void)vn_setxattr(vp, NATIVE_DATAPROTECT_XATTR, uio, XATTR_NOSECURITY, ctx);\n'
+            '\tuio_free(uio);\n'
+            '}\n\n'
+            'static void\n'
+            'native_dataprotect_getattr(vnode_t vp, struct vnode_attr *vap, vfs_context_t ctx)\n'
+            '{\n'
+            '\tuint32_t dp_class = 0;\n'
+            '\tsize_t size = sizeof(dp_class);\n'
+            '\tuio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);\n'
+            '\tif (uio == NULL) {\n'
+            '\t\treturn;\n'
+            '\t}\n'
+            '\tuio_addiov(uio, CAST_USER_ADDR_T(&dp_class), sizeof(dp_class));\n'
+            '\tif (vn_getxattr(vp, NATIVE_DATAPROTECT_XATTR, uio, &size, XATTR_NOSECURITY, ctx) != 0 ||\n'
+            '\t    dp_class == 0 || dp_class > 7) {\n'
+            '\t\tdp_class = NATIVE_DATAPROTECT_CLASS_D;\n'
+            '\t}\n'
+            '\tuio_free(uio);\n'
+            '\tvap->va_dataprotect_class = dp_class;\n'
+            '\tVATTR_SET_SUPPORTED(vap, va_dataprotect_class);\n'
+            '}\n\n'
+            'static void\n'
+            'native_dataprotect_setattr(vnode_t vp, struct vnode_attr *vap, vfs_context_t ctx)\n'
+            '{\n'
+            '\tuint32_t dp_class = vap->va_dataprotect_class;\n'
+            '\tuio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_WRITE);\n'
+            '\tif (uio == NULL) {\n'
+            '\t\treturn;\n'
+            '\t}\n'
+            '\tuio_addiov(uio, CAST_USER_ADDR_T(&dp_class), sizeof(dp_class));\n'
+            '\tif (vn_setxattr(vp, NATIVE_DATAPROTECT_XATTR, uio, XATTR_NOSECURITY, ctx) == 0) {\n'
+            '\t\tVATTR_SET_SUPPORTED(vap, va_dataprotect_class);\n'
+            '\t\tVATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);\n'
+            '\t}\n'
+            '\tuio_free(uio);\n'
+            '}\n\n'
+        )
+        patch_one(kpi_c,
+            'int\nVNOP_COMPOUND_OPEN(vnode_t dvp, vnode_t *vpp, struct nameidata *ndp, int32_t flags, int32_t fmode, uint32_t *statusp, struct vnode_attr *vap, vfs_context_t ctx)\n',
+            dp_helpers + 'int\nVNOP_COMPOUND_OPEN(vnode_t dvp, vnode_t *vpp, struct nameidata *ndp, int32_t flags, int32_t fmode, uint32_t *statusp, struct vnode_attr *vap, vfs_context_t ctx)\n',
+            "kpi helpers")
+        patch_one(kpi_c,
+            '\tstruct componentname *cnp = &ndp->ni_cnd;\n',
+            '\tstruct componentname *cnp = &ndp->ni_cnd;\n\tuint32_t saved_dp_class = 0;\n',
+            "kpi compound local")
+        patch_one(kpi_c,
+            '\t\tpanic("Don\'t want create, but have a vap?");\n\t}\n',
+            '\t\tpanic("Don\'t want create, but have a vap?");\n\t}\n'
+            '\tif (want_create && vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(dvp)) {\n'
+            '\t\tsaved_dp_class = vap->va_dataprotect_class;\n'
+            '\t\tVATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);\n'
+            '\t}\n',
+            "kpi compound strip")
+        patch_one(kpi_c,
+            '\tif (did_create) {\n',
+            '\tif (did_create) {\n'
+            '\t\tif (_err == 0 && saved_dp_class != 0 && vpp != NULL && *vpp != NULLVP) {\n'
+            '\t\t\tnative_dataprotect_store_xattr(*vpp, saved_dp_class, ctx);\n'
+            '\t\t\tVATTR_SET_SUPPORTED(vap, va_dataprotect_class);\n'
+            '\t\t}\n',
+            "kpi compound store")
+        patch_one(kpi_c,
+            '\tstruct vnop_create_args a;\n',
+            '\tstruct vnop_create_args a;\n'
+            '\tuint32_t saved_dp_class = 0;\n'
+            '\tif (vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(dvp)) {\n'
+            '\t\tsaved_dp_class = vap->va_dataprotect_class;\n'
+            '\t\tVATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);\n'
+            '\t}\n',
+            "kpi create strip")
+        patch_one(kpi_c,
+            '\t\tDTRACE_FSINFO(create, vnode_t, *vpp);\n',
+            '\t\tDTRACE_FSINFO(create, vnode_t, *vpp);\n'
+            '\t\tif (saved_dp_class != 0) {\n'
+            '\t\t\tnative_dataprotect_store_xattr(*vpp, saved_dp_class, ctx);\n'
+            '\t\t\tVATTR_SET_SUPPORTED(vap, va_dataprotect_class);\n'
+            '\t\t}\n',
+            "kpi create store")
+        patch_one(kpi_c,
+            '\tDTRACE_FSINFO(getattr, vnode_t, vp);\n',
+            '\tDTRACE_FSINFO(getattr, vnode_t, vp);\n'
+            '\tif (_err == 0 && VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(vp)) {\n'
+            '\t\tnative_dataprotect_getattr(vp, vap, ctx);\n'
+            '\t}\n',
+            "kpi getattr")
+        patch_in_fn(kpi_c, 'VNOP_SETATTR(vnode_t vp,',
+            '\t_err = (*vp->v_op[vnop_setattr_desc.vdesc_offset])(&a);\n',
+            '\tif (VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(vp)) {\n'
+            '\t\tnative_dataprotect_setattr(vp, vap, ctx);\n'
+            '\t\tif (vap->va_active == 0) {\n'
+            '\t\t\treturn 0;\n'
+            '\t\t}\n'
+            '\t}\n',
+            "kpi setattr")
+        patch_one(kpi_c,
+            '\tstruct vnop_mkdir_args a;\n',
+            '\tstruct vnop_mkdir_args a;\n'
+            '\tuint32_t saved_dp_class = 0;\n'
+            '\tif (vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(dvp)) {\n'
+            '\t\tsaved_dp_class = vap->va_dataprotect_class;\n'
+            '\t\tVATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);\n'
+            '\t}\n',
+            "kpi mkdir strip")
+        patch_one(kpi_c,
+            '\t\tDTRACE_FSINFO(mkdir, vnode_t, *vpp);\n',
+            '\t\tDTRACE_FSINFO(mkdir, vnode_t, *vpp);\n'
+            '\t\tif (saved_dp_class != 0) {\n'
+            '\t\t\tnative_dataprotect_store_xattr(*vpp, saved_dp_class, ctx);\n'
+            '\t\t\tVATTR_SET_SUPPORTED(vap, va_dataprotect_class);\n'
+            '\t\t}\n',
+            "kpi mkdir store")
+
+        # 7. security/mac_process.c: R73 ace6-debug=1 hooks + ExtensionKit union-root launch constraint rescue
+        mp_c = XNU / "security/mac_process.c"
+        patch_one(mp_c,
+            '#include <sys/spawn.h>\n',
+            '#include <sys/spawn.h>\n#include <sys/codesign.h>\n#include <sys/mount.h>\n#include <sys/ubc.h>\n#include <pexpert/pexpert.h>\n',
+            "mp hdr")
+        mp_helpers = (
+            '\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            'extern int ace6_verified_systemos_device(dev_t *, char *, size_t);\n'
+            'static bool ace6_debug_bootarg_enabled(void) {\n'
+            '\tstatic int cached = -1;\n'
+            '\tint val = __atomic_load_n(&cached, __ATOMIC_RELAXED);\n'
+            '\tif (__improbable(val < 0)) {\n'
+            '\t\tuint32_t flag = 0;\n'
+            '\t\tval = (PE_parse_boot_argn("ace6-debug", &flag, sizeof(flag)) && flag == 1) ? 1 : 0;\n'
+            '\t\t__atomic_store_n(&cached, val, __ATOMIC_RELAXED);\n'
+            '\t}\n'
+            '\treturn val == 1;\n'
+            '}\n'
+            'static bool ace6_debug_is_root_cred(kauth_cred_t cred) {\n'
+            '\treturn ace6_debug_bootarg_enabled() && cred != NULL && kauth_cred_getuid(cred) == 0;\n'
+            '}\n'
+            'static bool ace6_debug_is_dev_path(struct vnode *vp) {\n'
+            '\tif (vp == NULLVP) return false;\n'
+            '\tchar *path = zalloc(ZV_NAMEI);\n'
+            '\tif (path == NULL) return false;\n'
+            '\tint len = MAXPATHLEN;\n'
+            '\tbool match = false;\n'
+            '\tif (vn_getpath(vp, path, &len) == 0) {\n'
+            '\t\tmatch = strncmp(path, "/private/var/jb/", 16) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/jb/", 8) == 0 ||\n'
+            '\t\t    strncmp(path, "/private/var/tmp/", 17) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/tmp/", 9) == 0 ||\n'
+            '\t\t    strncmp(path, "/private/var/maple/", 19) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/maple/", 11) == 0 ||\n'
+            '\t\t    strncmp(path, "/private/var/ngpu/", 18) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/ngpu/", 10) == 0;\n'
+            '\t}\n'
+            '\tzfree(ZV_NAMEI, path);\n'
+            '\treturn match;\n'
+            '}\n'
+            'static bool ace6_ext_launch_desc_mismatch(const char *desc, size_t size) {\n'
+            '\tstatic const char marker[] = "c[1]p[1]m[1]e[4]";\n'
+            '\tif (desc == NULL || size < sizeof(marker) - 1) return false;\n'
+            '\tfor (size_t i = 0; i + sizeof(marker) - 1 <= size; i++) {\n'
+            '\t\tif (!memcmp(desc + i, marker, sizeof(marker) - 1)) return true;\n'
+            '\t}\n'
+            '\treturn false;\n'
+            '}\n'
+            'static bool ace6_ext_launch_allowed(struct vnode *vp, struct image_params *imgp, const char *path) {\n'
+            '\tstatic const char prefix[] = "/System/Library/ExtensionKit/Extensions/";\n'
+            '\tbool valid = (imgp->ip_csflags & CS_VALID) == CS_VALID;\n'
+            '\tbool vreg = vp != NULLVP && vnode_vtype(vp) == VREG;\n'
+            '\tbool same_mnt = vreg && rootvnode && vnode_mount(vp) == vnode_mount(rootvnode);\n'
+            '\tstruct cs_blob *blob = vreg ? csvnode_get_blob(vp, imgp->ip_arch_offset) : NULL;\n'
+            '\tbool plat = blob != NULL && csblob_get_platform_binary(blob);\n'
+            '\tbool prefix_ok = path != NULL && !strncmp(path, prefix, sizeof(prefix) - 1) && path[sizeof(prefix) - 1];\n'
+            '\tdev_t systemos = NODEV, mdev = NODEV;\n'
+            '\tchar device[64] = {0};\n'
+            '\tbool src_ok = ace6_verified_systemos_device(&systemos, device, sizeof(device));\n'
+            '\tif (same_mnt) {\n'
+            '\t\tvnode_t devvp = vfs_devvp(vnode_mount(vp));\n'
+            '\t\tif (devvp) { mdev = vnode_specrdev(devvp); vnode_put(devvp); }\n'
+            '\t}\n'
+            '\treturn valid && vreg && same_mnt && plat && prefix_ok && src_ok && mdev == systemos;\n'
+            '}\n'
+            '#endif /* ARM64_BOARD_CONFIG_PLQ110_SMP */\n\n'
+        )
+        patch_one(mp_c,
+            'int\nmac_proc_check_debug(proc_ident_t tracing_ident, kauth_cred_t tracing_cred, proc_ident_t traced_ident)\n',
+            mp_helpers + 'int\nmac_proc_check_debug(proc_ident_t tracing_ident, kauth_cred_t tracing_cred, proc_ident_t traced_ident)\n',
+            "mp helpers")
+        patch_in_fn(mp_c, 'mac_proc_check_debug(', '\tif (!enforce) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(tracing_cred)) return 0;\n#endif\n',
+            "mp check_debug")
+        patch_in_fn(mp_c, 'mac_proc_check_remote_thread_create(', '\tif (!mac_proc_check_enforce(curp)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n#endif\n',
+            "mp remote_thread")
+        patch_in_fn(mp_c, 'mac_proc_check_get_task(', '\tMAC_CHECK(proc_check_get_task_with_flavor',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(cred)) return 0;\n#endif\n',
+            "mp get_task")
+        patch_in_fn(mp_c, 'mac_proc_check_expose_task(', '\tMAC_CHECK(proc_check_expose_task_with_flavor',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(cred)) return 0;\n#endif\n',
+            "mp expose_task")
+        patch_in_fn(mp_c, 'mac_proc_check_mprotect(', '\tif (!mac_proc_check_enforce(proc)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_debug_bootarg_enabled() &&\n'
+            '\t    ((proc_getcsflags(proc) & CS_DEBUGGED) != 0 ||\n'
+            '\t     (proc->p_lflag & P_LTRACED) != 0 ||\n'
+            '\t     kauth_cred_getuid(current_cached_proc_cred(proc)) == 0)) return 0;\n'
+            '#endif\n',
+            "mp mprotect")
+        patch_in_fn(mp_c, 'mac_proc_check_run_cs_invalid(', '\tMAC_CHECK(proc_check_run_cs_invalid',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_bootarg_enabled()) return 0;\n#endif\n',
+            "mp run_cs_invalid")
+        patch_in_fn(mp_c, 'mac_proc_check_signal(', '\tif (!mac_proc_check_enforce(curp)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n#endif\n',
+            "mp signal")
+        patch_in_fn(mp_c, 'mac_proc_check_suspend_resume(', '\tif (!mac_proc_check_enforce(curp)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_debug_is_root_cred(current_cached_proc_cred(curp))) return 0;\n#endif\n',
+            "mp suspend_resume")
+        patch_in_fn(mp_c, 'mac_proc_check_launch_constraints(', '\tMAC_POLICY_ITERATE({',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\tif (ace6_debug_bootarg_enabled() && ace6_debug_is_dev_path(vp)) {\n'
+            '\t\tif (reasonp != NULL) *reasonp = OS_REASON_NULL;\n'
+            '\t\treturn 0;\n'
+            '\t}\n'
+            '#endif\n',
+            "mp launch_constraints")
+        patch_in_fn(mp_c, 'policy_fail:\n', '\t\tif (error == 0) {\n',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\t\tif (error != 0 && ace6_ext_launch_desc_mismatch(fatal_failure_desc, fatal_failure_desc_len) &&\n'
+            '\t\t    ace6_ext_launch_allowed(vp, imgp, path)) {\n'
+            '\t\t\terror = 0;\n'
+            '\t\t\tif (reasonp != NULL) *reasonp = OS_REASON_NULL;\n'
+            '\t\t\tif (vn_path) zfree(ZV_NAMEI, vn_path);\n'
+            '\t\t\tif (fatal_failure_desc_len > 0 && fatal_failure_desc != NULL) kfree_data(fatal_failure_desc, fatal_failure_desc_len);\n'
+            '\t\t\treturn 0;\n'
+            '\t\t}\n'
+            '#endif\n',
+            "mp ext launch rescue")
+
+        # 8. security/mac_vfs.c: root mount + rescue 4K ad-hoc sigs under /private/var/{jb,tmp,maple,ngpu}/
+        mv_c = XNU / "security/mac_vfs.c"
+        patch_one(mv_c,
+            '#include <security/mac_internal.h>\n',
+            '#include <security/mac_internal.h>\n#include <pexpert/pexpert.h>\n',
+            "mv hdr")
+        mv_helpers = (
+            '\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            'static bool ace6_vfs_debug_enabled(void) {\n'
+            '\tstatic int cached = -1;\n'
+            '\tint val = __atomic_load_n(&cached, __ATOMIC_RELAXED);\n'
+            '\tif (__improbable(val < 0)) {\n'
+            '\t\tuint32_t flag = 0;\n'
+            '\t\tval = (PE_parse_boot_argn("ace6-debug", &flag, sizeof(flag)) && flag == 1) ? 1 : 0;\n'
+            '\t\t__atomic_store_n(&cached, val, __ATOMIC_RELAXED);\n'
+            '\t}\n'
+            '\treturn val == 1;\n'
+            '}\n'
+            'static bool ace6_vfs_debug_mount_allowed(kauth_cred_t cred) {\n'
+            '\treturn ace6_vfs_debug_enabled() && cred != NULL && kauth_cred_getuid(cred) == 0;\n'
+            '}\n'
+            '#endif /* ARM64_BOARD_CONFIG_PLQ110_SMP */\n\n'
+        )
+        patch_one(mv_c,
+            'int\nmac_vnode_check_signature(struct vnode *vp, struct cs_blob *cs_blob,\n',
+            mv_helpers + 'int\nmac_vnode_check_signature(struct vnode *vp, struct cs_blob *cs_blob,\n',
+            "mv helpers")
+        mv_text = mv_c.read_text()
+        sig_rescue = (
+            '\t\t\t#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\t\t\tif (ace6_vfs_debug_enabled() &&\n'
+            '\t\t\t    (strncmp(nuwa_path, "/private/var/jb/", 16) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/var/jb/", 8) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/private/var/tmp/", 17) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/var/tmp/", 9) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/private/var/maple/", 19) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/var/maple/", 11) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/private/var/ngpu/", 18) == 0 ||\n'
+            '\t\t\t     strncmp(nuwa_path, "/var/ngpu/", 10) == 0)) {\n'
+            '\t\t\t\t*cs_flags = (*cs_flags | CS_VALID | CS_SIGNED | CS_PLATFORM_BINARY) & ~CS_REQUIRE_LV;\n'
+            '\t\t\t\tif (signer_type != NULL) *signer_type = 0;\n'
+            '\t\t\t\terror = 0;\n'
+            '\t\t\t\tzfree(ZV_NAMEI, nuwa_path);\n'
+            '\t\t\t\tgoto out;\n'
+            '\t\t\t}\n'
+            '\t\t\t#endif\n'
+        )
+        idx = mv_text.index('int\nmac_vnode_check_signature(')
+        out_lbl = mv_text.find('\nout:', idx)
+        if 'zfree(ZV_NAMEI, nuwa_path);' in mv_text[idx:out_lbl]:
+            last_zfree = mv_text.rfind('\t\t\tzfree(ZV_NAMEI, nuwa_path);\n', idx, out_lbl)
+            assert last_zfree != -1, "nuwa_path zfree not found"
+            mv_text = mv_text[:last_zfree] + sig_rescue + mv_text[last_zfree:]
+        else:
+            standalone = (
+                '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+                '\tif (error != 0 && ace6_vfs_debug_enabled()) {\n'
+                '\t\tchar *nuwa_path = zalloc(ZV_NAMEI);\n'
+                '\t\tif (nuwa_path != NULL) {\n'
+                '\t\t\tint nuwa_len = MAXPATHLEN;\n'
+                '\t\t\tif (vn_getpath(vp, nuwa_path, &nuwa_len) == 0) {\n'
+                + sig_rescue +
+                '\t\t\t}\n'
+                '\t\t\tzfree(ZV_NAMEI, nuwa_path);\n'
+                '\t\t}\n'
+                '\t}\n'
+                '#endif\n'
+            )
+            mv_text = mv_text[:out_lbl + 1] + standalone + mv_text[out_lbl + 1:]
+        mv_c.write_text(mv_text)
+        patch_in_fn(mv_c, 'mac_mount_check_mount(', '\tif (!mac_cred_check_enforce(cred)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n#endif\n',
+            "mv check_mount")
+        patch_in_fn(mv_c, 'mac_mount_check_mount_late(', '\tif (!mac_cred_check_enforce(cred)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n#endif\n',
+            "mv check_mount_late")
+
+        run(["git", "diff", "--",
+             "bsd/miscfs/bindfs/bindfs.h", "bsd/miscfs/bindfs/bind_vnops.c", "bsd/miscfs/bindfs/bind_vfsops.c",
+             "iokit/Kernel/IOUserClient.cpp", "osfmk/device/iokit_rpc.c", "osfmk/kern/ipc_kobject.c",
+             "osfmk/vm/vm_dyld_pager.c", "bsd/kern/kern_memorystatus.c", "bsd/vfs/kpi_vfs.c",
+             "security/mac_process.c", "security/mac_vfs.c"],
+            cwd=XNU, log="r73-complete-r3.patch")
+        kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
+        for component, objs in (
+            ("bsd", [("bind_vfsops.o", "bind_vfsops.o"), ("bind_vnops.o", "bind_vnops.o"),
+                     ("kern_memorystatus.o", "kern_memorystatus.o"), ("kpi_vfs.o", "kpi_vfs.o")]),
+            ("iokit", [("IOUserClient.cpo", "IOUserClient.o")]),
+            ("osfmk", [("iokit_rpc.o", "iokit_rpc.o"), ("ipc_kobject.o", "ipc_kobject.o"),
+                       ("vm_dyld_pager.o", "vm_dyld_pager.o")]),
+            ("security", [("mac_process.o", "mac_process.o"), ("mac_vfs.o", "mac_vfs.o")]),
+        ):
+            directory = kernel_obj / component / CONFIG
+            directory.mkdir(parents=True, exist_ok=True)
+            conf_env = env | {"SRCROOT": str(XNU), "OBJROOT": str(OBJ),
+                              "SOURCE": str(XNU / component / "conf") + "/"}
+            run([XNU / "SETUP/config/doconf", "-c", "-cpu", "arm64", "-soc", "plq110_smp",
+                 "-platform", "iPhoneOS", "-d", directory, "-s", XNU / component / "conf",
+                 "-m", XNU / "config", CONFIG], cwd=XNU, env=conf_env, log=component + "-config.log")
+            cargs = [*common, "SRCROOT=" + str(XNU), "CURRENT_KERNEL_CONFIG=" + CONFIG,
+                     "CURRENT_ARCH_CONFIG=ARM64", "CURRENT_MACHINE_CONFIG=PLQ110_SMP",
+                     "SOURCE=" + str(XNU / component) + "/", "TARGET=" + str(kernel_obj / component) + "/",
+                     "OBJPATH=" + str(kernel_obj), "RELATIVE_SOURCE_PATH=" + component + "/"]
+            for target_obj, out_name in objs:
+                stem = out_name[:-2]
+                run(["make", target_obj, *cargs], cwd=directory, env=env, log=stem + ".log")
+                shutil.copy2(directory / target_obj, OUT / out_name)
+                if (directory / (target_obj + ".json")).exists():
+                    shutil.copy2(directory / (target_obj + ".json"), OUT / (out_name + ".json"))
+                REPORT["objects"][out_name] = audit(OUT / out_name)
+                run(["xcrun", "nm", "-a", OUT / out_name], log=stem + ".nm.txt")
+        REPORT["status"] = "PLQ110 RELEASE R73 complete 10 objects; no kernel link"
+        return
     if sys.argv[1:] == ["r73-foundation-r2"]:
         def patch_one(path, old, new, label):
             t = path.read_text()

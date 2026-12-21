@@ -1,8 +1,8 @@
-name: Ace 6 PLQ110 R73 foundation objects
+name: Ace 6 PLQ110 R73 complete objects
 on:
   workflow_dispatch:
   push:
-    branches: [ace6-r73-foundation-r2]
+    branches: [ace6-r73-complete-r3]
     paths: ['xnu/**', '.github/workflows/xnu.yml']
 permissions:
   contents: read
@@ -21,12 +21,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Build PLQ110 R73 foundation objects
-        run: python3 xnu/build.py r73-foundation-r2
+      - name: Build PLQ110 R73 complete 10 objects
+        run: python3 xnu/build.py r73-complete-r3
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ace6-plq110-r73-foundation-r2-${{ matrix.arch }}
+          name: ace6-plq110-r73-complete-r3-${{ matrix.arch }}
           path: xnu/out/
           if-no-files-found: error
           retention-days: 7
