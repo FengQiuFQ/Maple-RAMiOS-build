@@ -1,0 +1,62 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index c319ce2..c232e49 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6167,6 +6167,24 @@ static bool computeDescriptor(MTLComputePipelineDescriptor *d,NmbComputePipeline
+ }
+ 
+ // ---- binary archives ----
++// The 22G100 CameraUI ShutterLiquid archive is a GPU Mach-O. It contains
++// no portable NMBAR002 entries. Treat only these .metallib files as cold
++// caches. Leave native archives, malformed input and I/O errors to the bridge.
++static bool plrAppleMetalArchive(NSURL *url) {
++ if(!url.isFileURL || [url.pathExtension caseInsensitiveCompare:@"metallib"]!=NSOrderedSame)return false;
++ const char *path=url.fileSystemRepresentation;
++ if(!path)return false;
++ const int fd=open(path,O_RDONLY|O_CLOEXEC|O_NONBLOCK);
++ if(fd<0)return false;
++ struct stat info{};
++ mach_header_64 h{};
++ const bool apple=fstat(fd,&info)==0 && S_ISREG(info.st_mode) &&
++  pread(fd,&h,sizeof h,0)==ssize_t(sizeof h) && h.magic==MH_MAGIC_64 &&
++  h.cputype==0x01000013 && h.filetype==MH_EXECUTE && h.ncmds &&
++  h.ncmds<=h.sizeofcmds/sizeof(load_command) && info.st_size>=off_t(sizeof h)+h.sizeofcmds;
++ close(fd);
++ return apple;
++}
+ @interface NBBinaryArchive : NBObject
+ @property(nonatomic) NmbBinaryArchive *handle;
+ @end
+@@ -6752,7 +6770,13 @@ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPip
+  const NmbPipelineOptions creation={(uint64_t)options,archives.data(),archives.size()};
+  const uint64_t pipelineBegan=nowUs();const NBCost costBegan=NBCost::now();
+  uint64_t cacheBefore[32]={};const bool haveCacheBefore=!gJournalPath.empty() && (diagOn() || gPhase1Sh) && nmb_device_runtime_metrics(gDevice,cacheBefore);
+  NmbRenderPipeline *handle=nmb_render_pipeline_new_with_options(gDevice,p,&creation);gTimePipeline.add(pipelineBegan);
++ if(!handle && (options & MTLPipelineOptionFailOnBinaryArchiveMiss) &&
++    !strcmp(nmb_last_error(),"render pipeline binary archive miss")) {
++  delete p;
++  if(error)*error=nbError(@"render pipeline binary archive miss");
++  return nil;
++ }
+  // With diagnostics on: which Metal functions the program Turnip just built for this pipeline belongs to (tu_darwin_last_program gives
+  // the vertex and fragment shader hashes of the last program this thread built; the pass records of the frame trace name a pass's
+  // heaviest fragment shader by the same hash). One line per fragment hash, at most 512.
+@@ -6881,8 +6908,16 @@ - (id)newPipelineLibraryWithFilePath:(NSString *)path error:(NSError **)error {
+  return nil;
+ }
+ - (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)error {
+- if(d.url && !d.url.isFileURL){if(error)*error=nbError(@"a file URL is required");return nil;}
+- NmbBinaryArchive *handle=nmb_binary_archive_new(gDevice,d.url?d.url.fileSystemRepresentation:nullptr);
++ NSURL *url=d.url;
++ if(url && (!url.isFileURL || !url.fileSystemRepresentation)){if(error)*error=nbError(@"a file URL is required");return nil;}
++ if(url && [url.path isEqualToString:@"/System/Library/PrivateFrameworks/RenderBox.framework/archive.metallib"] && plrAppleMetalArchive(url)){
++  if(error)*error=nbError(@"RenderBox GPU archive contains Apple GPU code incompatible with A830");
++  return nil;
++ }
++ // A null path registers a real empty BinaryArchive. The ordinary wrapper
++ // and pipelineArchives() retain their device, ownership and miss semantics.
++ const char *path=url && !plrAppleMetalArchive(url)?url.fileSystemRepresentation:nullptr;
++ NmbBinaryArchive *handle=nmb_binary_archive_new(gDevice,path);
+  if(!handle)return failWith<id<MTLBinaryArchive>>(error,@"binary archive",nil);
+  NBBinaryArchive *archive=[NBBinaryArchive new];archive.handle=handle;if(error)*error=nil;return (id<MTLBinaryArchive>)archive;
+ }

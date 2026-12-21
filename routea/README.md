@@ -70,3 +70,10 @@ The bundle job does not install a LaunchDaemon or change a signature or mount
 authorization policy. Deployment through the system's accepted interface and
 same-build hardware rendering remain separate qualification steps. Intermediate
 shared-event reads are not covered by the command-completion cache handoff.
+
+The iOS 18 frontend also recognizes the 22G100 CameraUI/RenderBox `archive.metallib`
+as an Apple GPU Mach-O cache. Route A never feeds that native GPU image into the
+portable archive reader. The exact RenderBox archive reports its explicit
+incompatibility so RenderBox can use its shader library; other Apple GPU Mach-O
+`.metallib` inputs use an empty cache. Other native archive files and I/O errors
+retain the bridge's normal error path.
