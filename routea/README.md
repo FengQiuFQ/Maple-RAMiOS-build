@@ -24,6 +24,14 @@ the MSM KMD keeps its original syncobj and fence waits. This avoids calling
 `pthread_condattr_setclock`, which the iOS SDK does not declare, without
 changing the clock domain of an active timed wait.
 
+Darwin's linker still requires explicit resolution for undefined weak imports.
+The build first compiles the actual link inputs, then reads their Mach-O symbols.
+Only undefined weak references from Mesa's generated entrypoint objects may enter
+the `-U` response file. Any symbol defined by an input, or required by a strong
+reference in any input, is excluded. Missing required implementations therefore
+remain link errors. The artifact records the symbol inputs and exact optional
+list; there is no global undefined-symbol relaxation.
+
 Run in a fresh output directory on macOS with Xcode 16.4 and the iPhoneOS SDK:
 
 ```sh

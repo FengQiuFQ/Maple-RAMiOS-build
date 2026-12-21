@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -80,6 +81,9 @@ def build(mesa, work, artifact, identity):
     sdk = read(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"])
     find = lambda tool: read(["xcrun", "--sdk", "iphoneos", "--find", tool])
     flags = ["-target", TRIPLE, "-isysroot", sdk, "-fstack-protector-strong"]
+    optional_response = work / "optional-entrypoints.rsp"
+    optional_response.write_text("")
+    link_flags = flags + ["-Wl,@" + str(optional_response)]
     cross = work / "ios18.cross"
     cross.write_text(
         "[binaries]\n"
@@ -89,8 +93,9 @@ def build(mesa, work, artifact, identity):
         + "pkg-config = '/usr/bin/false'\n"
         + "[host_machine]\nsystem = 'darwin'\ncpu_family = 'aarch64'\ncpu = 'arm64'\nendian = 'little'\n"
         + "[properties]\nneeds_exe_wrapper = true\n[built-in options]\n"
-        + "".join(f"{key} = {flags!r}\n" for key in (
-            "c_args", "cpp_args", "objc_args", "c_link_args", "cpp_link_args", "objc_link_args"))
+        + "".join(f"{key} = {flags!r}\n" for key in ("c_args", "cpp_args", "objc_args"))
+        + "".join(f"{key} = {link_flags!r}\n" for key in (
+            "c_link_args", "cpp_link_args", "objc_link_args"))
     )
     source_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     options = [
@@ -111,7 +116,41 @@ def build(mesa, work, artifact, identity):
         run(["meson", "setup", out, mesa, "--wrap-mode=nodownload", "--cross-file", cross,
              *options], env=env, stdout=log, stderr=subprocess.STDOUT)
     with (artifact / "build.log").open("w") as log:
-        run(["ninja", "-C", out, "-j6", "src/freedreno/vulkan/libvulkan_freedreno.dylib"],
+        target = "src/freedreno/vulkan/libvulkan_freedreno.dylib"
+        inputs = [path for path in read(["ninja", "-C", out, "-t", "inputs", target]).splitlines()
+                  if path.endswith((".o", ".a"))]
+        assert inputs, "missing Turnip link inputs"
+        run(["ninja", "-C", out, "-j6", *inputs],
+            env=env, stdout=log, stderr=subprocess.STDOUT)
+        weak, strong, defined, generated = set(), set(), set(), set()
+        references = []
+        for path in inputs:
+            symbols = read(["nm", "-m", out / path])
+            references.append(path + "\n" + symbols + "\n")
+            for line in symbols.splitlines():
+                undefined = re.search(r"\(undefined\) (.*?)external (\S+)$", line)
+                if undefined:
+                    attributes, symbol = undefined.groups()
+                    if "weak" in attributes:
+                        weak.add(symbol)
+                        if "entrypoints" in Path(path).name:
+                            generated.add(symbol)
+                    else:
+                        strong.add(symbol)
+                elif re.match(r"^[0-9a-fA-F]+ ", line):
+                    definition = re.search(r"\bexternal (\S+)$", line)
+                    if definition:
+                        defined.add(definition.group(1))
+        optional = sorted(generated - strong - defined)
+        assert optional, "missing the generated optional Mach-O references"
+        optional_response.write_text("".join("-U\n" + name + "\n" for name in optional))
+        shutil.copyfile(optional_response, artifact / optional_response.name)
+        (artifact / "entrypoint-references.txt").write_text("\n".join(references))
+        (artifact / "optional-entrypoints.json").write_text(json.dumps(dict(
+            symbols=optional, generated_weak=len(generated),
+            all_weak=len(weak), required_references=len(strong),
+            definitions=len(defined), link_inputs=inputs), indent=2) + "\n")
+        run(["ninja", "-C", out, "-j6", target],
             env=env, stdout=log, stderr=subprocess.STDOUT)
     library = out / "src/freedreno/vulkan/libvulkan_freedreno.dylib"
     exports = read(["nm", "-gU", library])
@@ -119,10 +158,6 @@ def build(mesa, work, artifact, identity):
                  "annibale_drm_end_surface_import"):
         assert " T _" + name in exports, "missing the paired frontend interface: " + name
     (artifact / "turnip-symbols.txt").write_text(read(["nm", "-m", library]) + "\n")
-    with (artifact / "entrypoint-references.txt").open("w") as references:
-        for obj in sorted(out.rglob("*entrypoints*.o")):
-            references.write(str(obj.relative_to(out)) + "\n")
-            references.write(read(["nm", "-m", obj]) + "\n")
     target = artifact / library.name
     shutil.copyfile(library, target)
     build_record = {

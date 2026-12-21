@@ -31,6 +31,7 @@ jobs:
             routea-out/*.log
             routea-out/*.dylib
             routea-out/*.txt
+            routea-out/*.rsp
             routea-out/work/build/meson-logs/meson-log.txt
           if-no-files-found: error
           retention-days: 7
