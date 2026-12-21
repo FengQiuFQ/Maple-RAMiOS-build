@@ -1315,10 +1315,47 @@ def build():
             '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n#endif\n',
             "mv check_mount_late")
 
+        # 9. osfmk/arm64/locore.s: disable EL0 PAC keys for non-arm64e threads (NO_MONITOR path)
+        locore_s = XNU / "osfmk/arm64/locore.s"
+        patch_one(locore_s,
+            '.macro EL0_64_VECTOR guest_label\n'
+            '\tstp\t\tx0, x1, [sp, #-16]!\t\t\t\t\t// Save x0 and x1 to the exception stack\n',
+            '.macro EL0_64_VECTOR guest_label\n'
+            '\tstp\t\tx0, x1, [sp, #-16]!\t\t\t\t\t// Save x0 and x1 to the exception stack\n'
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP) && defined(HAS_APPLE_PAC)\n'
+            '\tmrs\t\tx0, SCTLR_EL1\n'
+            '\ttbnz\tx0, #SCTLR_PACIA_ENABLED_SHIFT, Lel0_jop_keys_on_\\@\n'
+            '\tMOV64\tx1, SCTLR_PAC_KEYS_ENABLED\n'
+            '\torr\t\tx0, x0, x1\n'
+            '\tmsr\t\tSCTLR_EL1, x0\n'
+            '\tisb\t\tsy\n'
+            'Lel0_jop_keys_on_\\@:\n'
+            '#endif /* ARM64_BOARD_CONFIG_PLQ110_SMP && HAS_APPLE_PAC */\n',
+            "locore.s EL0_64_VECTOR")
+        patch_one(locore_s,
+            '\tstrb\twzr, [x1, CPU_SYNC_ON_CSWITCH]\n\n'
+            '\t/* Restore arm_saved_state64 */\n',
+            '\tstrb\twzr, [x1, CPU_SYNC_ON_CSWITCH]\n\n'
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP) && defined(HAS_APPLE_PAC)\n'
+            '\tmrs\t\tx2, SPSR_EL1\n'
+            '\ttst\t\tw2, PSR64_MODE_EL_MASK\n'
+            '\tb.ne\tLskip_user_jop_keys_off\n'
+            '\tmrs\t\tx2, TPIDR_EL1\n'
+            '\tldr\t\tw2, [x2, TH_ARM_MACHINE_FLAGS]\n'
+            '\ttbz\t\tw2, #ARM_MACHINE_THREAD_DISABLE_USER_JOP_SHIFT, Lskip_user_jop_keys_off\n'
+            '\tmrs\t\tx2, SCTLR_EL1\n'
+            '\tMOV64\tx3, SCTLR_PAC_KEYS_ENABLED\n'
+            '\tbic\t\tx2, x2, x3\n'
+            '\tmsr\t\tSCTLR_EL1, x2\n'
+            'Lskip_user_jop_keys_off:\n'
+            '#endif /* ARM64_BOARD_CONFIG_PLQ110_SMP && HAS_APPLE_PAC */\n\n'
+            '\t/* Restore arm_saved_state64 */\n',
+            "locore.s Lexception_return_restore_registers")
+
         run(["git", "diff", "--",
              "bsd/miscfs/bindfs/bindfs.h", "bsd/miscfs/bindfs/bind_vnops.c", "bsd/miscfs/bindfs/bind_vfsops.c",
              "iokit/Kernel/IOUserClient.cpp", "osfmk/device/iokit_rpc.c", "osfmk/kern/ipc_kobject.c",
-             "osfmk/vm/vm_dyld_pager.c", "bsd/kern/kern_memorystatus.c", "bsd/vfs/kpi_vfs.c",
+             "osfmk/vm/vm_dyld_pager.c", "osfmk/arm64/locore.s", "bsd/kern/kern_memorystatus.c", "bsd/vfs/kpi_vfs.c",
              "security/mac_process.c", "security/mac_vfs.c"],
             cwd=XNU, log="r73-complete-r3.patch")
         kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
@@ -1327,7 +1364,7 @@ def build():
                      ("kern_memorystatus.o", "kern_memorystatus.o"), ("kpi_vfs.o", "kpi_vfs.o")]),
             ("iokit", [("IOUserClient.cpo", "IOUserClient.o")]),
             ("osfmk", [("iokit_rpc.o", "iokit_rpc.o"), ("ipc_kobject.o", "ipc_kobject.o"),
-                       ("vm_dyld_pager.o", "vm_dyld_pager.o")]),
+                       ("vm_dyld_pager.o", "vm_dyld_pager.o"), ("locore.o", "locore.o")]),
             ("security", [("mac_process.o", "mac_process.o"), ("mac_vfs.o", "mac_vfs.o")]),
         ):
             directory = kernel_obj / component / CONFIG
@@ -1353,7 +1390,7 @@ def build():
                     shutil.copy2(directory / (target_obj + ".json"), OUT / (out_name + ".json"))
                 REPORT["objects"][out_name] = audit(OUT / out_name)
                 run(["xcrun", "nm", "-a", OUT / out_name], log=stem + ".nm.txt")
-        REPORT["status"] = "PLQ110 RELEASE R73 complete 10 objects; no kernel link"
+        REPORT["status"] = "PLQ110 RELEASE R73 complete 11 objects; no kernel link"
         return
     if sys.argv[1:] == ["r73-foundation-r2"]:
         def patch_one(path, old, new, label):
