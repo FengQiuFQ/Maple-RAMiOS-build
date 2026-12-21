@@ -1,32 +1,35 @@
-name: Ace 6 SMP 6+2 A830 pmap object
+name: A830 iOS 18 Route A Turnip
 on:
   workflow_dispatch:
-  push:
-    branches: [ace6-smp-entry]
-    paths: ['xnu/**', '.github/workflows/xnu.yml']
 permissions:
   contents: read
 jobs:
-  objects:
+  turnip:
     runs-on: macos-15
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64e]
+    timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-      XNU_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Compile the pinned A830 window with SMP pmap
-        run: python3 xnu/build.py board-pmap
+      - name: Install public build tools
+        run: |
+          brew install bison glslang
+          python3 -m venv .routea-tools
+          .routea-tools/bin/python -m pip install meson ninja Mako packaging PyYAML
+          echo "$GITHUB_WORKSPACE/.routea-tools/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+      - name: Build the pinned MSM KMD and user DRM bridge
+        run: python3 -B routea/build.py --out routea-out
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ace6-xnu-11417-smp-pmap-${{ matrix.arch }}
-          path: xnu/out/
+          name: ace6-a830-turnip-ios18
+          path: |
+            routea-out/*.json
+            routea-out/*.log
+            routea-out/*.dylib
+            routea-out/work/build/meson-logs/meson-log.txt
           if-no-files-found: error
           retention-days: 7

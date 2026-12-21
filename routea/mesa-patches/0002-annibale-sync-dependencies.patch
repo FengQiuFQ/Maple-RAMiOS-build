@@ -1,0 +1,42 @@
+--- a/src/annibale-drm/annibale_drm.c
++++ b/src/annibale-drm/annibale_drm.c
+@@ -486,9 +486,8 @@
+ 
+ /*
+  * Turnip: DRM syncobjs kept in this process. A syncobj is signaled, or carries the fence
+- * of the submission that will signal it, or neither. The A830 runs one queue in order, so a
+- * submission that waits for a syncobj only needs it to carry a fence (or be signaled) before
+- * it goes to the kernel; the kernel itself sees no syncobjs.
++ * of the submission that will signal it, or neither. Input dependencies are waited
++ * to completion in userspace; the kernel itself sees no syncobjs.
+  */
+ #define SYNCOBJS 4096
+ static struct { bool used, signaled; uint32_t fence; } syncobj[SYNCOBJS];
+@@ -501,7 +500,7 @@
+ 	struct drm_msm_wait_fence req = { .fence = fence };
+ 	struct timespec now;
+ 
+-	clock_gettime(CLOCK_MONOTONIC, &now);
++	clock_gettime(CLOCK_MONOTONIC_RAW, &now);
+ 	req.timeout.tv_sec = now.tv_sec;
+ 	req.timeout.tv_nsec = now.tv_nsec;
+ 	return call(DRM_COMMAND_BASE + DRM_MSM_WAIT_FENCE, &req, sizeof(req)) == 0;
+@@ -677,7 +676,8 @@
+ 	}
+ }
+ 
+-/* DRM_MSM_GEM_SUBMIT with syncobjs: waits for the inputs to carry fences, submits without them, gives the outputs the fence. */
++/* The A830 can run distinct queues. Complete each input dependency before submitting
++ * without kernel syncobjs, then associate the actual returned fence with outputs. */
+ static int
+ submit_with_syncobjs(struct drm_msm_gem_submit *submit, size_t size)
+ {
+@@ -697,7 +697,7 @@
+ 			handles[i] = ((const struct drm_msm_syncobj *)(in + (size_t)i * stride))->handle;
+ 		}
+ 		if (drmSyncobjWait(-1, handles, nin, INT64_MAX,
+-		    DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE, NULL) != 0) {
++		    DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT, NULL) != 0) {
+ 			return errno;
+ 		}
+ 	}
