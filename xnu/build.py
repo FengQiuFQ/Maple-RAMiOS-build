@@ -283,7 +283,7 @@ def build():
     # pulling in any other development option.
     replace(machine_config, "#  FILESYS_RELEASE= [ FILESYS_BASE ]",
             "#  FILESYS_RELEASE= [ FILESYS_BASE config_union_mounts ]")
-    if sys.argv[1:] in (["tc-second-static"], ["bindfs-tc-r2"], ["r73-foundation-r2"], ["r73-complete-r3"]):
+    if sys.argv[1:] in (["tc-second-static"], ["bindfs-tc-r2"], ["r73-foundation-r2"], ["r73-complete-r3"], ["r73-complete-r4"]):
         replace(machine_config,
                 "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root ]",
                 "#  SECURITY_BASE =    [ config_macf kernel_integrity config_secure_bsd_root second_static_trust_cache ]")
@@ -423,7 +423,8 @@ def build():
     (OUT / "make-arguments.json").write_text(json.dumps(common, indent=2) + "\n")
     run(["make", "exporthdrs", *common], cwd=XNU, env=env, log="exporthdrs.log")
     run(["make", "installhdrs", *common], cwd=XNU, env=env, log="installhdrs.log")
-    if sys.argv[1:] == ["r73-complete-r3"]:
+    if sys.argv[1:] in (["r73-complete-r3"], ["r73-complete-r4"]):
+        is_r4 = sys.argv[1:] == ["r73-complete-r4"]
         def patch_one(path, old, new, label):
             t = path.read_text()
             if t.count(old) != 1:
@@ -1125,6 +1126,9 @@ def build():
         mp_helpers = (
             '\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
             'extern int ace6_verified_systemos_device(dev_t *, char *, size_t);\n'
+            '#if BINDFS\n'
+            'extern int bindfs_getbackingvnode(vnode_t in_vp, vnode_t *out_vpp);\n'
+            '#endif\n'
             'static bool ace6_debug_bootarg_enabled(void) {\n'
             '\tstatic int cached = -1;\n'
             '\tint val = __atomic_load_n(&cached, __ATOMIC_RELAXED);\n'
@@ -1140,11 +1144,21 @@ def build():
             '}\n'
             'static bool ace6_debug_is_dev_path(struct vnode *vp) {\n'
             '\tif (vp == NULLVP) return false;\n'
+            '\tvnode_t backing_vp = NULLVP;\n'
+            '\tvnode_t path_vp = vp;\n'
+            '#if BINDFS\n'
+            '\tif (vnode_tag(vp) == VT_BINDFS && bindfs_getbackingvnode(vp, &backing_vp) == 0 && backing_vp != NULLVP) {\n'
+            '\t\tpath_vp = backing_vp;\n'
+            '\t}\n'
+            '#endif\n'
             '\tchar *path = zalloc(ZV_NAMEI);\n'
-            '\tif (path == NULL) return false;\n'
+            '\tif (path == NULL) {\n'
+            '\t\tif (backing_vp != NULLVP) vnode_put(backing_vp);\n'
+            '\t\treturn false;\n'
+            '\t}\n'
             '\tint len = MAXPATHLEN;\n'
             '\tbool match = false;\n'
-            '\tif (vn_getpath(vp, path, &len) == 0) {\n'
+            '\tif (vn_getpath(path_vp, path, &len) == 0) {\n'
             '\t\tmatch = strncmp(path, "/private/var/jb/", 16) == 0 ||\n'
             '\t\t    strncmp(path, "/var/jb/", 8) == 0 ||\n'
             '\t\t    strncmp(path, "/private/var/tmp/", 17) == 0 ||\n'
@@ -1152,9 +1166,12 @@ def build():
             '\t\t    strncmp(path, "/private/var/maple/", 19) == 0 ||\n'
             '\t\t    strncmp(path, "/var/maple/", 11) == 0 ||\n'
             '\t\t    strncmp(path, "/private/var/ngpu/", 18) == 0 ||\n'
-            '\t\t    strncmp(path, "/var/ngpu/", 10) == 0;\n'
+            '\t\t    strncmp(path, "/var/ngpu/", 10) == 0 ||\n'
+            '\t\t    strncmp(path, "/private/var/Applications/", 26) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/Applications/", 18) == 0;\n'
             '\t}\n'
             '\tzfree(ZV_NAMEI, path);\n'
+            '\tif (backing_vp != NULLVP) vnode_put(backing_vp);\n'
             '\treturn match;\n'
             '}\n'
             'static bool ace6_ext_launch_desc_mismatch(const char *desc, size_t size) {\n'
@@ -1246,6 +1263,9 @@ def build():
             "mv hdr")
         mv_helpers = (
             '\n#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '#if BINDFS\n'
+            'extern int bindfs_getbackingvnode(vnode_t in_vp, vnode_t *out_vpp);\n'
+            '#endif\n'
             'static bool ace6_vfs_debug_enabled(void) {\n'
             '\tstatic int cached = -1;\n'
             '\tint val = __atomic_load_n(&cached, __ATOMIC_RELAXED);\n'
@@ -1259,77 +1279,87 @@ def build():
             'static bool ace6_vfs_debug_mount_allowed(kauth_cred_t cred) {\n'
             '\treturn ace6_vfs_debug_enabled() && cred != NULL && kauth_cred_getuid(cred) == 0;\n'
             '}\n'
+            'static bool ace6_vfs_is_dev_path(struct vnode *vp) {\n'
+            '\tif (vp == NULLVP) return false;\n'
+            '\tvnode_t backing_vp = NULLVP;\n'
+            '\tvnode_t path_vp = vp;\n'
+            '#if BINDFS\n'
+            '\tif (vnode_tag(vp) == VT_BINDFS && bindfs_getbackingvnode(vp, &backing_vp) == 0 && backing_vp != NULLVP) {\n'
+            '\t\tpath_vp = backing_vp;\n'
+            '\t}\n'
+            '#endif\n'
+            '\tchar *path = zalloc(ZV_NAMEI);\n'
+            '\tif (path == NULL) {\n'
+            '\t\tif (backing_vp != NULLVP) vnode_put(backing_vp);\n'
+            '\t\treturn false;\n'
+            '\t}\n'
+            '\tint len = MAXPATHLEN;\n'
+            '\tbool match = false;\n'
+            '\tif (vn_getpath(path_vp, path, &len) == 0) {\n'
+            '\t\tmatch = strncmp(path, "/private/var/jb/", 16) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/jb/", 8) == 0 ||\n'
+            '\t\t    strncmp(path, "/private/var/tmp/", 17) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/tmp/", 9) == 0 ||\n'
+            '\t\t    strncmp(path, "/private/var/maple/", 19) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/maple/", 11) == 0 ||\n'
+            '\t\t    strncmp(path, "/private/var/ngpu/", 18) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/ngpu/", 10) == 0 ||\n'
+            '\t\t    strncmp(path, "/private/var/Applications/", 26) == 0 ||\n'
+            '\t\t    strncmp(path, "/var/Applications/", 18) == 0;\n'
+            '\t}\n'
+            '\tzfree(ZV_NAMEI, path);\n'
+            '\tif (backing_vp != NULLVP) vnode_put(backing_vp);\n'
+            '\treturn match;\n'
+            '}\n'
             '#endif /* ARM64_BOARD_CONFIG_PLQ110_SMP */\n\n'
         )
         patch_one(mv_c,
             'int\nmac_vnode_check_signature(struct vnode *vp, struct cs_blob *cs_blob,\n',
             mv_helpers + 'int\nmac_vnode_check_signature(struct vnode *vp, struct cs_blob *cs_blob,\n',
             "mv helpers")
-        mv_text = mv_c.read_text()
-        sig_rescue = (
-            '\t\t\t#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
-            '\t\t\tif (ace6_vfs_debug_enabled() &&\n'
-            '\t\t\t    (strncmp(nuwa_path, "/private/var/jb/", 16) == 0 ||\n'
-            '\t\t\t     strncmp(nuwa_path, "/var/jb/", 8) == 0 ||\n'
-            '\t\t\t     strncmp(nuwa_path, "/private/var/tmp/", 17) == 0 ||\n'
-            '\t\t\t     strncmp(nuwa_path, "/var/tmp/", 9) == 0 ||\n'
-            '\t\t\t     strncmp(nuwa_path, "/private/var/maple/", 19) == 0 ||\n'
-            '\t\t\t     strncmp(nuwa_path, "/var/maple/", 11) == 0 ||\n'
-            '\t\t\t     strncmp(nuwa_path, "/private/var/ngpu/", 18) == 0 ||\n'
-            '\t\t\t     strncmp(nuwa_path, "/var/ngpu/", 10) == 0)) {\n'
-            '\t\t\t\t*cs_flags = (*cs_flags | CS_VALID | CS_SIGNED | CS_PLATFORM_BINARY) & ~CS_REQUIRE_LV;\n'
-            '\t\t\t\tif (signer_type != NULL) *signer_type = 0;\n'
-            '\t\t\t\terror = 0;\n'
-            '\t\t\t\tzfree(ZV_NAMEI, nuwa_path);\n'
-            '\t\t\t\tgoto out;\n'
-            '\t\t\t}\n'
-            '\t\t\t#endif\n'
-        )
-        idx = mv_text.index('int\nmac_vnode_check_signature(')
-        out_lbl = mv_text.find('\nout:', idx)
-        if 'zfree(ZV_NAMEI, nuwa_path);' in mv_text[idx:out_lbl]:
-            last_zfree = mv_text.rfind('\t\t\tzfree(ZV_NAMEI, nuwa_path);\n', idx, out_lbl)
-            assert last_zfree != -1, "nuwa_path zfree not found"
-            mv_text = mv_text[:last_zfree] + sig_rescue + mv_text[last_zfree:]
-        else:
-            standalone = (
-                '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
-                '\tif (error != 0 && ace6_vfs_debug_enabled()) {\n'
-                '\t\tchar *nuwa_path = zalloc(ZV_NAMEI);\n'
-                '\t\tif (nuwa_path != NULL) {\n'
-                '\t\t\tint nuwa_len = MAXPATHLEN;\n'
-                '\t\t\tif (vn_getpath(vp, nuwa_path, &nuwa_len) == 0) {\n'
-                + sig_rescue +
-                '\t\t\t}\n'
-                '\t\t\tzfree(ZV_NAMEI, nuwa_path);\n'
-                '\t\t}\n'
-                '\t}\n'
-                '#endif\n'
-            )
-            mv_text = mv_text[:out_lbl + 1] + standalone + mv_text[out_lbl + 1:]
-        mv_c.write_text(mv_text)
+        patch_in_fn(mv_c, 'mac_vnode_check_signature(', '\tif (fatal_failure_desc_len) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n'
+            '\t/* Rescue ad-hoc 4K Mach-Os on approved dev paths BEFORE fatal_failure_desc\n'
+            '\t * handling so neither imgp==NULL (dlopen/F_ADDFILESIGS) early-exit nor\n'
+            '\t * imgp->ip_cs_error assignment can reject hot-replaced binaries. */\n'
+            '\tif (error != 0 && cs_blob != NULL && ace6_vfs_debug_enabled() && ace6_vfs_is_dev_path(vp)) {\n'
+            '\t\t*cs_flags = (*cs_flags | CS_VALID | CS_SIGNED | CS_PLATFORM_BINARY) & ~CS_REQUIRE_LV;\n'
+            '\t\tif (signer_type != NULL) *signer_type = 0;\n'
+            '\t\terror = 0;\n'
+            '\t\tgoto out;\n'
+            '\t}\n'
+            '#endif\n\n',
+            "mv check_signature pre-fatal rescue")
         patch_in_fn(mv_c, 'mac_mount_check_mount(', '\tif (!mac_cred_check_enforce(cred)) {',
             '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n#endif\n',
             "mv check_mount")
         patch_in_fn(mv_c, 'mac_mount_check_mount_late(', '\tif (!mac_cred_check_enforce(cred)) {',
             '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n#endif\n',
             "mv check_mount_late")
+        patch_in_fn(mv_c, 'mac_mount_check_umount(', '\tif (!mac_cred_check_enforce(cred)) {',
+            '#if defined(ARM64_BOARD_CONFIG_PLQ110_SMP)\n\tif (ace6_vfs_debug_mount_allowed(cred)) return 0;\n#endif\n',
+            "mv check_umount")
 
         run(["git", "diff", "--",
              "bsd/miscfs/bindfs/bindfs.h", "bsd/miscfs/bindfs/bind_vnops.c", "bsd/miscfs/bindfs/bind_vfsops.c",
              "iokit/Kernel/IOUserClient.cpp", "osfmk/device/iokit_rpc.c", "osfmk/kern/ipc_kobject.c",
              "osfmk/vm/vm_dyld_pager.c", "bsd/kern/kern_memorystatus.c", "bsd/vfs/kpi_vfs.c",
              "security/mac_process.c", "security/mac_vfs.c"],
-            cwd=XNU, log="r73-complete-r3.patch")
+            cwd=XNU, log=("r73-complete-r4.patch" if is_r4 else "r73-complete-r3.patch"))
         kernel_obj = OBJ / (CONFIG + "_ARM64_PLQ110_SMP")
-        for component, objs in (
-            ("bsd", [("bind_vfsops.o", "bind_vfsops.o"), ("bind_vnops.o", "bind_vnops.o"),
-                     ("kern_memorystatus.o", "kern_memorystatus.o"), ("kpi_vfs.o", "kpi_vfs.o")]),
-            ("iokit", [("IOUserClient.cpo", "IOUserClient.o")]),
-            ("osfmk", [("iokit_rpc.o", "iokit_rpc.o"), ("ipc_kobject.o", "ipc_kobject.o"),
-                       ("vm_dyld_pager.o", "vm_dyld_pager.o")]),
-            ("security", [("mac_process.o", "mac_process.o"), ("mac_vfs.o", "mac_vfs.o")]),
-        ):
+        build_components = (
+            (("security", [("mac_process.o", "mac_process.o"), ("mac_vfs.o", "mac_vfs.o")]),)
+            if is_r4 else
+            (
+                ("bsd", [("bind_vfsops.o", "bind_vfsops.o"), ("bind_vnops.o", "bind_vnops.o"),
+                         ("kern_memorystatus.o", "kern_memorystatus.o"), ("kpi_vfs.o", "kpi_vfs.o")]),
+                ("iokit", [("IOUserClient.cpo", "IOUserClient.o")]),
+                ("osfmk", [("iokit_rpc.o", "iokit_rpc.o"), ("ipc_kobject.o", "ipc_kobject.o"),
+                           ("vm_dyld_pager.o", "vm_dyld_pager.o")]),
+                ("security", [("mac_process.o", "mac_process.o"), ("mac_vfs.o", "mac_vfs.o")]),
+            )
+        )
+        for component, objs in build_components:
             directory = kernel_obj / component / CONFIG
             directory.mkdir(parents=True, exist_ok=True)
             conf_env = env | {"SRCROOT": str(XNU), "OBJROOT": str(OBJ),
