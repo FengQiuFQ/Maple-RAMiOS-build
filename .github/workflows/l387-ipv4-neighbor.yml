@@ -1,0 +1,30 @@
+name: Ace 6 L387 IPv4 neighbor object
+on:
+  workflow_dispatch:
+  push:
+    branches: [ace6/a05-l387-ipv4-neighbor-20261225]
+    paths: ['.github/workflows/l387-ipv4-neighbor.yml', 'xnu/l387/build-single.py']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  object:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile the single L387 object with the original Apple compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 xnu/l387/build-single.py --out "$RUNNER_TEMP/l387-public-output"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ace6-l387-appleclang17-${{ github.run_id }}
+          path: ${{ runner.temp }}/l387-public-output/
+          if-no-files-found: error
+          retention-days: 7
