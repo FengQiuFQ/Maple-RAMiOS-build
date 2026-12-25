@@ -102,11 +102,14 @@ for name, rel in (("work_interval", "osfmk/kern/work_interval.c"), ("cons", relc
         args = [a.replace("${ROOT}", str(root)).replace("${TOOLCHAIN}/bin/clang", toolchain)
                 for a in entry["arguments"]]
         args[args.index("-o") + 1] = str(output)
+        codegen = ["-mgeneral-regs-only"] if name == "work_interval" and stage == "candidate" else []
+        args += codegen
         args += ["-MMD", "-MF", str(output.with_suffix(".d"))]
         record(folder / (name + ".compile.command.json"),
                {"arguments": args, "cwd": str(cwd), "configuration": config,
                 "original_arguments_preserved": True,
-                "changes": ["ROOT/TOOLCHAIN expansion", "output redirection", "dependency output"]})
+                "changes": ["ROOT/TOOLCHAIN expansion", "output redirection", "dependency output"],
+                "additional_codegen_for_required_fp_simd_zero": codegen})
         run(args, folder / "compile.log", cwd)
         manifest["objects"][name][stage] = {"sha256": digest(output), "bytes": output.stat().st_size}
         pp = args[:-3]
