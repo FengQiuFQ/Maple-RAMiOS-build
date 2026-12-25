@@ -1,32 +1,31 @@
-name: Ace 6 SMP 39-bit XNU
+name: P05 XNU macro parity two objects
 on:
-  workflow_dispatch:
   push:
-    branches: [ace6-smp-entry]
-    paths: ['xnu/**', '.github/workflows/xnu.yml']
+    branches: [p05-xnu-macro-parity-r1-20261225]
+    paths: ['p05/**', '.github/workflows/xnu.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   objects:
     runs-on: macos-15
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64e]
+    timeout-minutes: 15
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-      XNU_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Compile PLQ110 arm64e XNU and export link inputs
-        run: python3 xnu/build.py
+      - name: Download public pinned k39 receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 50711006438 --repo FengQiuFQ/Maple-RAMiOS-build --name ace6-xnu-11417-full-l1-arm64e --dir public-inputs
+      - name: Recompile two complete translation units with exact Apple commands
+        run: python3 -B p05/build-macro-parity.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ace6-xnu-11417-full-l1-${{ matrix.arch }}
-          path: xnu/out/
+          name: p05-xnu-macro-parity-r1
+          path: p05/out/
           if-no-files-found: error
           retention-days: 7
